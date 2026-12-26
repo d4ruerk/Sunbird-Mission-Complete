@@ -1,0 +1,20 @@
+[package]
+name = "mission-complete"
+version = "1.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+# =============================================================================
+# Sunbird .wasm plugins are Rust crates compiled against `sunbird-sdk` and
+# packed with `plugin-pack` (JavaScript plugins like `Mission Complete.js` run
+# directly in Sunbird's QuickJS runtime and do NOT need .wasm compilation).
+#
+# To enable automatic .wasm builds in GitHub Actions (.github/workflows/build.yml):
+# 1. Replace `SUNBIRD_COMMIT_SHA` below with a valid commit SHA from
+#    https://github.com/sunbird-tools/sunbird
+# 2. Implement the plugin logic in `wasm/src/lib.rs` using `#[sunbird_sdk::plugin(...)]`.
+# =============================================================================
+[dependencies]
+# sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "SUNBIRD_COMMIT_SHA" }
