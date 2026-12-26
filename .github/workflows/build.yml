@@ -6,19 +6,13 @@ on:
     tags: [ "v*" ]
   pull_request:
   workflow_dispatch:
-    inputs:
-      build_wasm:
-        description: "Force Rust/Wasm build via Sunbird plugin-pack (requires wasm/Cargo.toml with sunbird-sdk)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
 
 jobs:
   verify-js-plugin:
-    name: Verify & Package JS Plugin
+    name: Verify JS Plugin
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -35,23 +29,6 @@ jobs:
       - name: Run Sunbird API & safety verification
         run: node scripts/verify.mjs
 
-      - name: Prepare dist folder
-        run: |
-          mkdir -p dist
-          cp "Mission Complete.js" dist/
-
-      - name: Upload JS plugin artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mission-complete-js
-          path: dist/Mission Complete.js
-
-      - name: Publish Release (on version tags)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Mission Complete.js
-
   build-wasm-plugin:
     name: Build Rust .wasm Plugin (Sunbird plugin-pack)
     runs-on: ubuntu-latest
@@ -59,57 +36,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check whether Rust sunbird-sdk crate is configured
-        id: check_wasm
-        run: |
-          if [ -f wasm/Cargo.toml ] && grep -q 'sunbird-sdk' wasm/Cargo.toml && ! grep -q 'SUNBIRD_COMMIT_SHA' wasm/Cargo.toml; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.inputs.build_wasm }}" = "true" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "INFO: Mission Complete.js is a Sunbird QuickJS (.js) plugin and installs directly in Sunbird without .wasm compilation."
-            echo "INFO: To enable Rust -> .wasm compilation, pin a sunbird-tools/sunbird commit rev in wasm/Cargo.toml and implement wasm/src/lib.rs."
-          fi
-
       - name: Install Binaryen (wasm-opt)
-        if: steps.check_wasm.outputs.enabled == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y binaryen
 
-      - name: Install Rust toolchain from wasm/rust-toolchain.toml
-        if: steps.check_wasm.outputs.enabled == 'true'
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
           targets: wasm32-wasip2
 
       - name: Install Sunbird plugin-pack
-        if: steps.check_wasm.outputs.enabled == 'true'
         run: |
           REV=$(grep -oP 'rev\s*=\s*"\K[^"]+' wasm/Cargo.toml | head -n 1)
-          if [ -n "$REV" ]; then
-            cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev "$REV" plugin-pack
-          else
-            cargo install --locked --git https://github.com/sunbird-tools/sunbird plugin-pack
-          fi
+          cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev "$REV" plugin-pack
 
       - name: Compile & pack .wasm component
-        if: steps.check_wasm.outputs.enabled == 'true'
         run: |
           mkdir -p dist
           plugin-pack wasm --out dist
+          ls -lh dist/
 
       - name: Upload .wasm artifact
-        if: steps.check_wasm.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: mission-complete-wasm
           path: dist/*.wasm
 
-      - name: Attach .wasm to Release (on version tags)
-        if: steps.check_wasm.outputs.enabled == 'true' && startsWith(github.ref, 'refs/tags/v')
+      - name: Publish .wasm to Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.wasm
