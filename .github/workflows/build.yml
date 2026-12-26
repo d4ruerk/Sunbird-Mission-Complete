@@ -55,7 +55,7 @@ jobs:
       - name: Compile & pack .wasm component
         run: |
           mkdir -p dist
-          plugin-pack wasm --out dist
+          cd wasm && plugin-pack . --out ../dist && cd ..
           ls -lh dist/
 
       - name: Upload .wasm artifact
