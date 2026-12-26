@@ -1,6 +1,6 @@
 # Mission Complete — Plugin Sunbird per Discord Phoenix
 
-Plugin **v1.0.0** in JavaScript puro (QuickJS nativo, zero dipendenze esterne) per **Discord Phoenix** tramite **Sunbird**, progettato per iscrivere, completare e riscattare automaticamente le Discord Quests con camuffamento continuo dell'attività in stile umano e supporto opzionale per **Auto-Nitro tramite Orbs**.
+Plugin in JavaScript puro (QuickJS nativo, zero dipendenze esterne) per **Discord Phoenix** tramite **Sunbird**, progettato per iscrivere, completare e riscattare automaticamente le Discord Quests con camuffamento continuo dell'attività in stile umano e supporto opzionale per **Auto-Nitro tramite Orbs**.
 
 > Progetto open-source indipendente, non affiliato a Discord, Phoenix, Sunbird o piattaforme terze.
 
