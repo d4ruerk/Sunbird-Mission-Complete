@@ -55,7 +55,7 @@ jobs:
       - name: Compile & pack .wasm component
         run: |
           mkdir -p dist
-          printf "[workspace]\nmembers = [\"wasm\"]\nresolver = \"2\"\n" > Cargo.toml && plugin-pack wasm --out dist && rm -f Cargo.toml
+          plugin-pack mission-complete --out dist
           ls -lh dist/
 
       - name: Upload .wasm artifact
