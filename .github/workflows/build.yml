@@ -37,9 +37,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Binaryen (wasm-opt)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y binaryen
+          URL=$(gh api repos/WebAssembly/binaryen/releases/latest --jq '.assets[] | select(.name | endswith("-x86_64-linux.tar.gz")) | .browser_download_url' | head -n 1)
+          mkdir -p "$HOME/binaryen"
+          curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$HOME/binaryen"
+          echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
+          "$HOME/binaryen/bin/wasm-opt" --version
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
