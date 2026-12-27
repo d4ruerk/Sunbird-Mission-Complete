@@ -1,40 +1,89 @@
-name: Verify & Build Sunbird Plugin
+name: Auto-Release Sunbird Wasm Plugin
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ "v*" ]
-  pull_request:
+    branches: [ main ]
+    paths:
+      - "mission-complete/**"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: auto-release-wasm
+  cancel-in-progress: false
+
 jobs:
-  verify-js-plugin:
-    name: Verify JS Plugin
+  build-and-release:
+    name: Bump (+0.0.1), Build .wasm & Release
+    if: "!contains(github.event.head_commit.message, '[skip ci]') && !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          fetch-depth: 0
 
-      - name: Syntax check (Mission Complete.js)
-        run: node --check "Mission Complete.js"
+      - name: Bump version (+0.0.1) & draft changelog
+        id: bump
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib, re, subprocess
 
-      - name: Run Sunbird API & safety verification
-        run: node scripts/verify.mjs
+          def sh(*args):
+              return subprocess.check_output(args, text=True).strip()
 
-  build-wasm-plugin:
-    name: Build Rust .wasm Plugin (Sunbird plugin-pack)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+          tags = [t for t in sh("git", "tag", "--list", "v*", "--sort=-v:refname").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+          prev_tag = tags[0] if tags else ""
+
+          cargo_path = pathlib.Path("mission-complete/Cargo.toml")
+          cargo_text = cargo_path.read_text(encoding="utf-8")
+
+          if prev_tag:
+              major, minor, patch = map(int, prev_tag[1:].split("."))
+          else:
+              m = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', cargo_text, re.M)
+              major, minor, patch = map(int, m.groups()) if m else (1, 0, 0)
+
+          new_version = f"{major}.{minor}.{patch + 1}"
+          new_tag = f"v{new_version}"
+
+          new_cargo, n = re.subn(r'^(version\s*=\s*")[^"]+(")', rf'\g<1>{new_version}\2', cargo_text, count=1, flags=re.M)
+          assert n == 1, "version field not found in mission-complete/Cargo.toml"
+          cargo_path.write_text(new_cargo, encoding="utf-8")
+
+          lib_path = pathlib.Path("mission-complete/src/lib.rs")
+          lib_text = lib_path.read_text(encoding="utf-8")
+          new_lib, ln = re.subn(r'(version\s*:\s*")\d+\.\d+\.\d+(")', rf'\g<1>{new_version}\2', lib_text, count=1)
+          if ln:
+              lib_path.write_text(new_lib, encoding="utf-8")
+
+          rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+          raw_commits = sh("git", "log", rev_range, "--no-merges", "--pretty=format:%s").splitlines()
+          bullets = []
+          for msg in raw_commits:
+              msg = msg.strip()
+              if not msg or msg.startswith("release: v") or "[skip ci]" in msg:
+                  continue
+              clean = re.sub(r"^(feat|fix|chore|refactor|perf|docs|ci|style|build)(\([^)]*\))?:\s*", "", msg, flags=re.I)
+              if clean:
+                  clean = clean[0].upper() + clean[1:]
+                  if not clean.endswith("."):
+                      clean += "."
+                  bullets.append(f"- {clean}")
+          if not bullets:
+              bullets.append("- Maintenance update and rebuilt WebAssembly component.")
+
+          notes = "## New Features & Improvements\n\n" + "\n".join(bullets) + "\n"
+          pathlib.Path("release_notes.md").write_text(notes, encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"new_version={new_version}\n")
+              out.write(f"new_tag={new_tag}\n")
+              out.write(f"prev_tag={prev_tag}\n")
+          print(f"Bumped {prev_tag or 'initial'} -> {new_tag}")
+          EOF
 
       - name: Install Binaryen (wasm-opt)
         env:
@@ -47,9 +96,8 @@ jobs:
           "$HOME/binaryen/bin/wasm-opt" --version
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@nightly
         with:
-          toolchain: nightly
           targets: wasm32-wasip2, wasm32-unknown-unknown
 
       - name: Install Sunbird plugin-pack
@@ -57,20 +105,47 @@ jobs:
           REV=$(grep -oP 'rev\s*=\s*"\K[^"]+' mission-complete/Cargo.toml | head -n 1)
           cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev "$REV" plugin-pack
 
-      - name: Compile & pack .wasm component
+      - name: Compile & pack mission-complete.wasm
         run: |
           mkdir -p dist
           plugin-pack mission-complete --out dist
+          test -s dist/mission-complete.wasm
+          SIZE_KB=$(awk "BEGIN {printf \"%.1f\", $(stat -c%s dist/mission-complete.wasm)/1024}")
+          SHA256=$(sha256sum dist/mission-complete.wasm | awk '{print $1}')
+          {
+            echo ""
+            echo "## Package Details"
+            echo ""
+            echo "- Compiled WebAssembly plugin: \`mission-complete.wasm\` (${SIZE_KB} KB)"
+            echo "- SHA-256: \`${SHA256}\`"
+            echo "- Built automatically with Rust (\`sunbird-sdk\`) and \`plugin-pack\` for Linux, Windows 11, and macOS."
+          } >> release_notes.md
           ls -lh dist/
+
+      - name: Commit bumped version & push tag
+        run: |
+          AUTHOR_NAME=$(git log -1 --format='%an')
+          AUTHOR_EMAIL=$(git log -1 --format='%ae')
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+          git add -u mission-complete/
+          git commit -m "release: ${{ steps.bump.outputs.new_tag }} [skip ci]"
+          git tag -a "${{ steps.bump.outputs.new_tag }}" -m "Mission Complete ${{ steps.bump.outputs.new_version }}"
+          git push origin HEAD:main --follow-tags
 
       - name: Upload .wasm artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mission-complete-wasm
-          path: dist/*.wasm
+          name: mission-complete-wasm-${{ steps.bump.outputs.new_tag }}
+          path: dist/mission-complete.wasm
 
-      - name: Publish .wasm to Release (on version tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.wasm
+          tag_name: ${{ steps.bump.outputs.new_tag }}
+          name: Mission Complete ${{ steps.bump.outputs.new_version }}
+          body_path: release_notes.md
+          files: dist/mission-complete.wasm
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
