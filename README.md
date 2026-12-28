@@ -16,18 +16,20 @@ Compatible with other Sunbird plugins and themes (including `desktop-themes`, `c
 
 ## Features
 
-- **Native Profile-Bar Status Panel (No Notification Spam)**: Replaces intrusive notifications with a compact panel above the profile bar showing the active quest title, completion percentage, smooth monotonic progress bar, current/total video or session duration, quest Orbs vs. pending Orbs from completed-but-unclaimed quests (`+200 (800)`), ready-to-claim count (automatically excluding claimed quests), and a one-click button pointing to the latest completed unclaimed quest in your browser.
+- **Native Profile-Bar Status Panel (v1.0.3)**: Compact panel above the profile bar showing every active quest on its own row with game/video icons (`🎮` / `🎬`) and right-aligned completion percentages (no bullet separator), dynamic `Obtainable: +X - Accumulated: +Y (N)` counter, smooth monotonic progress bar (no clutter buttons).
+- **Orbs Only Default & Automatic Post-Claim Sync**: Targets Orbs-rewarding quests by default on install (toggleable in Settings) and polls in the background so the accumulated Orbs and ready count update automatically after you claim rewards in Discord.
+- **Fast Desktop Platform Selection & Queue Chaining**: Quickly enrolls and starts Desktop tasks (`PLAY_ON_DESKTOP`, `PLAY_ON_DESKTOP_V2`, `WATCH_VIDEO`) when platform choice prompts appear, and immediately picks up the next queued quest after a completion.
 - **Smart Priority for Already-Started Quests**: Automatically prioritizes quests that are already in progress (highest progress first) or already enrolled before enrolling and starting new quests.
 - **24/7 Ban Prevention & True Concurrency**: No fixed daytime restrictions. When **ON**, newly released quests wait 24 hours after `starts_at` (older and already-enrolled quests start immediately), platform-mismatched mobile/activity tasks are skipped, and up to **1 video + 1 game** run concurrently. When **OFF**, quests run immediately with up to **1 video + 2 games**.
 - **Always-On Human-Like Pacing**: Active in both modes — real-time `<= 1.0x` video progression with occasional pauses, Gaussian heartbeats (~20–25.5s), and randomized enroll, launch, claim, and stagger delays.
-- **Auto-Nitro via Orbs (Optional)**: Automatically checks your Orbs balance and redeems eligible 3-day Nitro rewards when enabled, surfacing manual CAPTCHA prompts in the profile-bar panel instead of system notifications.
+- **Accurate Auto-Nitro via Orbs (< 12h Threshold)**: Accurately inspects active Discord subscriptions and fractional/Nitro entitlements (`FRACTIONAL_REDEMPTION`, `PREMIUM_SUBSCRIPTION`, Nitro SKUs) and redeems 3-day Nitro via Orbs only when Nitro is inactive or has less than **12 hours** remaining.
 - **Manual Quest Picker (`/finish`)**: Pick and complete or claim a specific quest on demand, with protection against duplicate runs and future (`not_started`) quests.
 - **Multi-Account Safe**: Cleanly resets quest state and refreshes Orbs when switching accounts on Desktop Phoenix.
 
 ## Requirements
 
 - **Discord Phoenix** with **Sunbird** installed ([sunbird.tools](https://sunbird.tools/)).
-- Plugin grants: `discord_write` (quest progress and claiming) and `http` (used solely to open external links in your browser).
+- Plugin grants: `discord_write` (quest progress and claiming) and `http` (used for external Settings links and fallback URL opening).
 
 ## Installation
 

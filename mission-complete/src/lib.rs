@@ -13,21 +13,31 @@ use sunbird::plugin::{
     log::{self, Level},
     settings::{self, Kind, Spec, SwitchSpec, Value as SettingValue},
     storage,
-    ui::{self, Choice, Panel, PanelButton, PanelProgress, Place, UserPanel},
+    ui::{self, Choice, Panel, PanelProgress, Place, UserPanel},
 };
 
 const PLUGIN_NAME: &str = "Mission Complete";
-const PLUGIN_VERSION: &str = "1.0.2";
+const PLUGIN_VERSION: &str = "1.0.3";
 const GITHUB_URL: &str = "https://github.com/d4ruerk/Sunbird-Mission-Complete";
 const DONATE_URL: &str = "https://ko-fi.com/d4ruerk";
 
 const NITRO_3DAY_SKU_ID: &str = "1333912750274904064";
+const NITRO_SKU_IDS: &[&str] = &[
+    NITRO_3DAY_SKU_ID,
+    "521847234246082599", // Nitro
+    "521846918637420545", // Nitro Classic
+    "978380684370378762", // Nitro Basic
+];
 const NITRO_3DAY_DEFAULT_ORB_PRICE: f64 = 1400.0;
 
 const ONE_HOUR_MS: u64 = 60 * 60 * 1000;
 const ONE_DAY_MS: u64 = 24 * ONE_HOUR_MS;
-const SCAN_INTERVAL_MIN_MS: u64 = 8 * 60 * 1000;
-const SCAN_INTERVAL_MAX_MS: u64 = 13 * 60 * 1000;
+const NITRO_RENEW_THRESHOLD_MS: u64 = 12 * ONE_HOUR_MS;
+const SCAN_INTERVAL_MIN_MS: u64 = 4 * 60 * 1000;
+const SCAN_INTERVAL_MAX_MS: u64 = 7 * 60 * 1000;
+const READY_SYNC_MIN_MS: u64 = 18_000;
+const READY_SYNC_MAX_MS: u64 = 26_000;
+const LOCAL_COMPLETE_GRACE_MS: u64 = 45_000;
 const NITRO_INTERVAL_MIN_MS: u64 = 28 * 60 * 1000;
 const NITRO_INTERVAL_MAX_MS: u64 = 37 * 60 * 1000;
 const NITRO_REDEEM_COOLDOWN_MS: u64 = ONE_HOUR_MS;
@@ -43,21 +53,27 @@ const PROGRESS_TICK_MS: u64 = 250;
 const IDLE_TICK_MS: u64 = 1_000;
 const SUSPEND_JUMP_THRESHOLD_MS: u64 = 15_000;
 
-const PANEL_TITLE_MAX_CHARS: usize = 34;
-const PANEL_CAPTCHA_TITLE_MAX_CHARS: usize = 30;
+const PANEL_ROW_NBSP_WIDTH: f64 = 85.0;
 
 const TAG_SCAN_LOOP: u32 = 1;
 const TAG_NITRO_LOOP: u32 = 2;
 const TAG_CMD_FINISH: u32 = 3;
 const TAG_RUN_QUEST: u32 = 4;
-const TAG_BTN_OPEN_CAPTCHA: u32 = 5;
-const TAG_POST_CAPTCHA_SYNC: u32 = 6;
+const TAG_QUICK_SCAN: u32 = 7;
+const TAG_READY_SYNC_LOOP: u32 = 8;
 
 const VIDEO_TASKS_DESKTOP_SAFE: &[&str] = &["WATCH_VIDEO"];
 const VIDEO_TASKS_DESKTOP_ALL: &[&str] = &["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"];
 const VIDEO_TASKS_MOBILE: &[&str] = &["WATCH_VIDEO_ON_MOBILE", "WATCH_VIDEO"];
 const GAME_TASKS_DESKTOP_SAFE: &[&str] = &["PLAY_ON_DESKTOP", "PLAY_ON_DESKTOP_V2"];
 const GAME_TASKS_DESKTOP_ALL: &[&str] = &["PLAY_ON_DESKTOP", "PLAY_ON_DESKTOP_V2", "PLAY_ACTIVITY"];
+const UNSUPPORTED_REQUIRED_TASKS: &[&str] = &[
+    "PLAY_ON_PLAYSTATION",
+    "PLAY_ON_XBOX",
+    "ACHIEVEMENT_IN_GAME",
+    "ACHIEVEMENT_IN_ACTIVITY",
+    "STREAM_ON_DESKTOP",
+];
 
 #[derive(Clone)]
 struct TaskInfo {
@@ -103,6 +119,7 @@ struct ActiveQuestView {
 struct ReadyQuestInfo {
     quest_id: String,
     title: String,
+    kind: Option<&'static str>,
     orb_reward: u64,
     completed_at_ms: u64,
     needs_captcha: bool,
@@ -139,12 +156,14 @@ struct PluginState {
     manual_enroll: HashMap<String, u64>,
     manual_claim: HashMap<String, u64>,
     // Completed, NOT yet claimed, and reward not expired. Single source of truth for
-    // `Pronte`, pending Orbs in `(...)`, and the latest unclaimed quest button target.
+    // `Accumulated: +Y (N)`, and the latest unclaimed quest button target.
     ready_to_claim: HashMap<String, ReadyQuestInfo>,
+    // Recently completed locally so a slightly stale `/quests/@me` snapshot never wipes them.
+    locally_completed_at: HashMap<String, u64>,
     // Quests blocked on enroll CAPTCHA: quest_id -> (title, flagged_at_ms).
     enroll_captcha_quests: HashMap<String, (String, u64)>,
     nitro_captcha_pending: bool,
-    post_captcha_sync_pending: bool,
+    ready_sync_scheduled: bool,
     total_orbs: Option<u64>,
     global_cooldown_until: u64,
     circuit_breaker_until: u64,
@@ -171,9 +190,10 @@ impl Default for PluginState {
             manual_enroll: HashMap::new(),
             manual_claim: HashMap::new(),
             ready_to_claim: HashMap::new(),
+            locally_completed_at: HashMap::new(),
             enroll_captcha_quests: HashMap::new(),
             nitro_captcha_pending: false,
-            post_captcha_sync_pending: false,
+            ready_sync_scheduled: false,
             total_orbs: None,
             global_cooldown_until: 0,
             circuit_breaker_until: 0,
@@ -297,7 +317,7 @@ fn auto_nitro_enabled() -> bool {
 }
 
 fn orbs_only_enabled() -> bool {
-    setting_bool("orbsOnly", false)
+    setting_bool("orbsOnly", true)
 }
 
 fn concurrency_limits() -> (usize, usize, usize) {
@@ -520,8 +540,11 @@ fn open_external_url(url: &str) {
         return;
     }
     log_warn(&format!("Failed to open URL: {url}"));
-    ui::toast(&format!("Impossibile aprire il browser: {url}"));
+    ui::toast(&format!("Could not open link: {url}"));
 }
+
+/// Opens a Discord route directly inside the native Discord desktop client via `discord://-/`
+/// without launching an external browser, falling back to the web URL only if unavailable.
 
 fn latest_unclaimed_quest(st: &PluginState) -> Option<&ReadyQuestInfo> {
     st.ready_to_claim.values().max_by(|a, b| {
@@ -538,79 +561,124 @@ fn latest_enroll_captcha_quest(st: &PluginState) -> Option<(&String, &String)> {
         .map(|(id, (title, _))| (id, title))
 }
 
-fn pick_display_quest(st: &PluginState) -> Option<ActiveQuestView> {
-    st.active_progress
-        .values()
-        .max_by(|a, b| {
-            let a_video = a.kind == "video";
-            let b_video = b.kind == "video";
-            match a_video.cmp(&b_video) {
-                Ordering::Equal => {
-                    let a_ratio = if a.target > 0.0 { a.current / a.target } else { 0.0 };
-                    let b_ratio = if b.target > 0.0 { b.current / b.target } else { 0.0 };
-                    a_ratio
-                        .partial_cmp(&b_ratio)
-                        .unwrap_or(Ordering::Equal)
-                        .then_with(|| b.started_at_ms.cmp(&a.started_at_ms))
-                        .then_with(|| a.quest_id.cmp(&b.quest_id))
-                }
-                other => other,
+fn quest_kind_icon(kind: Option<&'static str>) -> &'static str {
+    match kind {
+        Some("video") => "🎬",
+        Some("game") => "🎮",
+        _ => "🎁",
+    }
+}
+
+fn char_width_nbsp(c: char) -> f64 {
+    if c == ' ' || c == '\u{00A0}' {
+        1.0
+    } else if matches!(c, 'i' | 'l' | 't' | 'f' | 'r' | 'j' | 'I' | '1' | ':' | '.' | '-' | '\'' | '!' | '|' | ',' | ';') {
+        1.1
+    } else if matches!(c, 'W' | 'M' | 'Q' | 'G' | 'O' | '%' | '@' | '#' | '&') {
+        2.6
+    } else if c.is_ascii_uppercase() {
+        2.2
+    } else if c.is_ascii() {
+        1.8
+    } else if (c as u32) >= 0x2000 {
+        3.6
+    } else {
+        1.8
+    }
+}
+
+fn visual_width_nbsp(s: &str) -> f64 {
+    s.chars().map(char_width_nbsp).sum()
+}
+
+fn truncate_to_nbsp_width(text: &str, max_width: f64) -> String {
+    if visual_width_nbsp(text) <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis_w = 1.8;
+    let limit = (max_width - ellipsis_w).max(6.0);
+    let mut out = String::new();
+    let mut w = 0.0;
+    for ch in text.chars() {
+        let cw = char_width_nbsp(ch);
+        if w + cw > limit {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    format!("{}…", out.trim_end())
+}
+
+fn format_panel_row(icon: &str, title: &str, right_badge: &str) -> String {
+    let icon_prefix = format!("{icon} ");
+    let icon_w = visual_width_nbsp(&icon_prefix);
+    let right_w = visual_width_nbsp(right_badge);
+    let max_title_w = (PANEL_ROW_NBSP_WIDTH - icon_w - right_w - 2.0).max(12.0);
+    let short_title = truncate_to_nbsp_width(title, max_title_w);
+    let left = format!("{icon_prefix}{short_title}");
+    let left_w = visual_width_nbsp(&left);
+    let pad = ((PANEL_ROW_NBSP_WIDTH - left_w - right_w).round() as isize).max(2) as usize;
+    let spacer: String = std::iter::repeat('\u{00A0}').take(pad).collect();
+    format!("{left}{spacer}{right_badge}")
+}
+
+fn format_orbs_subtitle(obtainable_orbs: u64, pending_orbs: u64, ready_count: usize) -> String {
+    format!("Obtainable: +{obtainable_orbs} - Accumulated: +{pending_orbs} ({ready_count})")
+}
+
+fn sorted_active_quests(st: &PluginState) -> Vec<ActiveQuestView> {
+    let mut list: Vec<ActiveQuestView> = st.active_progress.values().cloned().collect();
+    list.sort_by(|a, b| {
+        let a_video = a.kind == "video";
+        let b_video = b.kind == "video";
+        match b_video.cmp(&a_video) {
+            Ordering::Equal => {
+                let a_ratio = if a.target > 0.0 { a.current / a.target } else { 0.0 };
+                let b_ratio = if b.target > 0.0 { b.current / b.target } else { 0.0 };
+                b_ratio
+                    .partial_cmp(&a_ratio)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.started_at_ms.cmp(&b.started_at_ms))
+                    .then_with(|| a.quest_id.cmp(&b.quest_id))
             }
-        })
-        .cloned()
+            other => other,
+        }
+    });
+    list
 }
 
 fn build_user_panel(st: &PluginState) -> Option<Panel> {
     let ready_count = st.ready_to_claim.len();
-    // Only Orbs from completed-but-unclaimed quests; dynamically updates when quests are claimed.
+    // Orbs accumulated from completed-but-unclaimed quests; updates dynamically on claim.
     let pending_orbs: u64 = st.ready_to_claim.values().map(|q| q.orb_reward).sum();
     let latest_unclaimed = latest_unclaimed_quest(st);
     let has_claim_captcha = st.ready_to_claim.values().any(|q| q.needs_captcha);
     let latest_enroll_captcha = latest_enroll_captcha_quest(st);
 
-    if let Some(active) = pick_display_quest(st) {
-        let ratio = if active.target > 0.0 {
-            (active.current / active.target).clamp(0.0, 1.0)
+    let active_list = sorted_active_quests(st);
+    if let Some(primary) = active_list.first() {
+        let ratio = if primary.target > 0.0 {
+            (primary.current / primary.target).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let pct = progress_display_pct(active.current, active.target);
-        let cur_sec = progress_display_sec(active.current, active.target);
-        let end_sec = target_display_sec(active.target);
-        let title = format!("{} • {pct}%", truncate_text(&active.title, PANEL_TITLE_MAX_CHARS));
+        let cur_sec = progress_display_sec(primary.current, primary.target);
+        let end_sec = target_display_sec(primary.target);
 
-        let orbs_part = match (active.orb_reward > 0, pending_orbs > 0) {
-            (true, _) => format!("+{} ({pending_orbs})", active.orb_reward),
-            (false, true) => format!("({pending_orbs})"),
-            (false, false) => String::new(),
-        };
+        let title = active_list
+            .iter()
+            .map(|q| {
+                let pct = progress_display_pct(q.current, q.target);
+                format_panel_row(quest_kind_icon(Some(q.kind)), &q.title, &format!("{pct}%"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
 
-        let mut subtitle = if !orbs_part.is_empty() {
-            format!("Orbs: {orbs_part} • Pronte: {ready_count}")
-        } else {
-            format!("Pronte da riscattare: {ready_count}")
-        };
+        let obtainable_orbs: u64 = active_list.iter().map(|q| q.orb_reward).sum();
+        let subtitle = format_orbs_subtitle(obtainable_orbs, pending_orbs, ready_count);
 
-        if st.active_progress.len() > 1 {
-            let extra = st.active_progress.len() - 1;
-            let suffix = if extra == 1 {
-                "altra attiva"
-            } else {
-                "altre attive"
-            };
-            subtitle.push_str(&format!("\n+{extra} {suffix}"));
-        }
-
-        let (btn_label, btn_active) = if has_claim_captcha
-            || latest_enroll_captcha.is_some()
-            || st.nitro_captcha_pending
-        {
-            ("Apri CAPTCHA".to_owned(), true)
-        } else if ready_count > 0 {
-            (format!("Riscatta ({ready_count})"), true)
-        } else {
-            ("Apri Missione".to_owned(), false)
-        };
+        let buttons = Vec::new();
 
         return Some(Panel {
             image: None,
@@ -621,94 +689,60 @@ fn build_user_panel(st: &PluginState) -> Option<Panel> {
                 start: format_seconds(cur_sec),
                 end: format_seconds(end_sec),
             }),
-            buttons: vec![PanelButton {
-                tag: TAG_BTN_OPEN_CAPTCHA,
-                label: btn_label,
-                icon: None,
-                active: btn_active,
-            }],
+            buttons,
         });
     }
 
     if let Some(latest) = latest_unclaimed {
-        let subtitle = if pending_orbs > 0 {
-            format!("Orbs: ({pending_orbs}) • Pronte: {ready_count}")
-        } else {
-            format!("Pronte da riscattare: {ready_count}")
-        };
+        let subtitle = format_orbs_subtitle(0, pending_orbs, ready_count);
+        let icon = quest_kind_icon(latest.kind);
         if latest.needs_captcha || has_claim_captcha {
             return Some(Panel {
                 image: None,
-                title: format!(
-                    "{} • CAPTCHA",
-                    truncate_text(&latest.title, PANEL_CAPTCHA_TITLE_MAX_CHARS)
-                ),
+                title: format_panel_row(icon, &latest.title, "CAPTCHA"),
                 subtitle,
                 progress: Some(PanelProgress {
                     value: 1.0,
                     start: "100%".to_owned(),
                     end: "CAPTCHA".to_owned(),
                 }),
-                buttons: vec![PanelButton {
-                    tag: TAG_BTN_OPEN_CAPTCHA,
-                    label: "Completa CAPTCHA".to_owned(),
-                    icon: None,
-                    active: true,
-                }],
+                buttons: Vec::new(),
             });
         }
         return Some(Panel {
             image: None,
-            title: format!("{} • 100%", truncate_text(&latest.title, PANEL_TITLE_MAX_CHARS)),
+            title: format_panel_row(icon, &latest.title, "100%"),
             subtitle,
             progress: Some(PanelProgress {
                 value: 1.0,
                 start: "100%".to_owned(),
-                end: format!("{ready_count} pronte"),
+                end: "Ready".to_owned(),
             }),
-            buttons: vec![PanelButton {
-                tag: TAG_BTN_OPEN_CAPTCHA,
-                label: format!("Riscatta ({ready_count})"),
-                icon: None,
-                active: true,
-            }],
+            buttons: Vec::new(),
         });
     }
 
     if let Some((_, enroll_title)) = latest_enroll_captcha {
         return Some(Panel {
             image: None,
-            title: format!(
-                "{} • CAPTCHA",
-                truncate_text(enroll_title, PANEL_CAPTCHA_TITLE_MAX_CHARS)
-            ),
-            subtitle: "Iscrizione manuale richiesta".to_owned(),
+            title: format_panel_row("🔒", enroll_title, "CAPTCHA"),
+            subtitle: "Manual enrollment required".to_owned(),
             progress: None,
-            buttons: vec![PanelButton {
-                tag: TAG_BTN_OPEN_CAPTCHA,
-                label: "Completa CAPTCHA".to_owned(),
-                icon: None,
-                active: true,
-            }],
+            buttons: Vec::new(),
         });
     }
 
     if st.nitro_captcha_pending {
         let subtitle = match st.total_orbs {
-            Some(total) => format!("Orbs: {total} • Riscatto manuale"),
-            None => "Riscatto manuale richiesto".to_owned(),
+            Some(total) => format!("Orbs: {total} - Manual claim"),
+            None => "Manual claim required".to_owned(),
         };
         return Some(Panel {
             image: None,
-            title: "Auto-Nitro • CAPTCHA".to_owned(),
+            title: format_panel_row("✨", "Auto-Nitro", "CAPTCHA"),
             subtitle,
             progress: None,
-            buttons: vec![PanelButton {
-                tag: TAG_BTN_OPEN_CAPTCHA,
-                label: "Apri Shop CAPTCHA".to_owned(),
-                icon: None,
-                active: true,
-            }],
+            buttons: Vec::new(),
         });
     }
 
@@ -726,73 +760,20 @@ fn refresh_user_panel() {
     });
 }
 
-fn open_last_captcha() {
-    let (target, should_schedule_sync, epoch) = STATE.with(|s| {
+fn ensure_ready_sync_loop(epoch: u64) {
+    let should_start = STATE.with(|s| {
         let mut st = s.borrow_mut();
-        let epoch = st.account_epoch;
-        let has_pending = !st.ready_to_claim.is_empty() || !st.enroll_captcha_quests.is_empty();
-        let schedule = if has_pending && !st.post_captcha_sync_pending {
-            st.post_captcha_sync_pending = true;
-            true
-        } else {
-            false
-        };
-
-        // Always prioritize the latest completed quest that has not been claimed yet.
-        if let Some(latest) = latest_unclaimed_quest(&st) {
-            let url = format!("https://discord.com/quests/{}", latest.quest_id);
-            let msg = if latest.needs_captcha {
-                format!(
-                    "Completa il CAPTCHA per \"{}\" nel browser o nella scheda Missioni di Discord.",
-                    truncate_text(&latest.title, 36)
-                )
-            } else {
-                format!(
-                    "Riscatta \"{}\" nel browser o nella scheda Missioni di Discord.",
-                    truncate_text(&latest.title, 36)
-                )
-            };
-            return (Some((url, Some(msg))), schedule, epoch);
+        if st.account_epoch != epoch || st.ready_sync_scheduled {
+            return false;
         }
-        if let Some((qid, title)) = latest_enroll_captcha_quest(&st) {
-            let url = format!("https://discord.com/quests/{qid}");
-            let msg = format!(
-                "Completa il CAPTCHA per \"{}\" nel browser o nella scheda Missioni di Discord.",
-                truncate_text(title, 36)
-            );
-            return (Some((url, Some(msg))), schedule, epoch);
+        if st.ready_to_claim.is_empty() && st.enroll_captcha_quests.is_empty() {
+            return false;
         }
-        if st.nitro_captcha_pending {
-            return (
-                Some((
-                    "https://discord.com/shop".to_owned(),
-                    Some("Completa il CAPTCHA nello Shop Discord per riscattare Nitro.".to_owned()),
-                )),
-                false,
-                epoch,
-            );
-        }
-        if let Some(active) = pick_display_quest(&st) {
-            return (
-                Some((format!("https://discord.com/quests/{}", active.quest_id), None)),
-                false,
-                epoch,
-            );
-        }
-        (None, false, epoch)
+        st.ready_sync_scheduled = true;
+        true
     });
-
-    if should_schedule_sync {
-        host::defer(TAG_POST_CAPTCHA_SYNC, epoch);
-    }
-
-    if let Some((web_url, toast_msg)) = target {
-        if let Some(msg) = toast_msg {
-            ui::toast(&msg);
-        }
-        open_external_url(&web_url);
-    } else {
-        open_external_url("https://discord.com/quest-home");
+    if should_start {
+        host::defer(TAG_READY_SYNC_LOOP, epoch);
     }
 }
 
@@ -1047,6 +1028,7 @@ async fn discord_request(method: Option<WriteMethod>, path: &str, body: Option<S
                 st.global_cooldown_until = st.global_cooldown_until.max(now + wait);
                 if st.consecutive_429 >= 3 || wait >= 60_000 {
                     st.circuit_breaker_until = now + CIRCUIT_BREAKER_MS + breaker_jitter;
+                    st.consecutive_429 = 0;
                     true
                 } else {
                     false
@@ -1184,10 +1166,65 @@ fn is_task_done(quest: &Value, task_type: &str, target: f64) -> bool {
     task_progress(quest, task_type) >= target
 }
 
+fn quest_primary_kind(quest: &Value) -> Option<&'static str> {
+    let tasks = json_field(quest, &["config", "task_config_v2", "tasks"])
+        .or_else(|| json_field(quest, &["config", "task_config", "tasks"]))?;
+    for &t in VIDEO_TASKS_DESKTOP_ALL {
+        if json_f64(&tasks, &[t, "target"]).is_some_and(|n| n > 0.0) {
+            return Some("video");
+        }
+    }
+    for &t in GAME_TASKS_DESKTOP_ALL {
+        if json_f64(&tasks, &[t, "target"]).is_some_and(|n| n > 0.0) {
+            return Some("game");
+        }
+    }
+    None
+}
+
 /// Selects the best incomplete task for a quest while avoiding impossible
 /// client-platform mismatches (e.g. mobile-only video tasks on Desktop or
 /// desktop-only game tasks on Mobile, and spoofed `PLAY_ACTIVITY` when Ban Prevention is ON).
+/// Returns true when a quest cannot be completed on PC without a linked console
+/// (e.g. console-only `PLAY_ON_PLAYSTATION` / `PLAY_ON_XBOX` quests showing "Collega console")
+/// or when `join_operator == "and"` mandates an incomplete console/unsupported task.
+fn is_console_only_or_unsupported_quest(quest: &Value) -> bool {
+    let Some(tasks) = json_field(quest, &["config", "task_config_v2", "tasks"])
+        .or_else(|| json_field(quest, &["config", "task_config", "tasks"]))
+    else {
+        return true;
+    };
+
+    let has_pc_task = VIDEO_TASKS_DESKTOP_ALL
+        .iter()
+        .chain(GAME_TASKS_DESKTOP_ALL.iter())
+        .any(|&t| json_f64(&tasks, &[t, "target"]).is_some_and(|n| n > 0.0));
+
+    if !has_pc_task {
+        return true;
+    }
+
+    let join_op = json_text(quest, &["config", "task_config_v2", "join_operator"])
+        .or_else(|| json_text(quest, &["config", "task_config", "join_operator"]))
+        .unwrap_or_default();
+    if join_op.eq_ignore_ascii_case("and") {
+        let requires_unsupported = UNSUPPORTED_REQUIRED_TASKS.iter().any(|&t| {
+            json_f64(&tasks, &[t, "target"])
+                .filter(|n| *n > 0.0)
+                .is_some_and(|target| !is_task_done(quest, t, target))
+        });
+        if requires_unsupported {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn select_task(quest: &Value, strict_platform_safety: bool) -> Option<TaskInfo> {
+    if is_console_only_or_unsupported_quest(quest) {
+        return None;
+    }
     let tasks = json_field(quest, &["config", "task_config_v2", "tasks"])
         .or_else(|| json_field(quest, &["config", "task_config", "tasks"]))?;
     let mobile = is_mobile();
@@ -1394,7 +1431,7 @@ async fn enroll_quest(job: &QuestJob) -> bool {
     if blocked {
         return false;
     }
-    sleep_ms(human_delay_ms(3000, 8000)).await;
+    sleep_ms(human_delay_ms(700, 1800)).await;
     if !is_epoch_active(job.epoch)
         || is_circuit_breaker_open()
         || is_ts_expired(job.expires_at_ms)
@@ -1432,6 +1469,7 @@ async fn enroll_quest(job: &QuestJob) -> bool {
             }
         });
         refresh_user_panel();
+        ensure_ready_sync_loop(job.epoch);
         log_warn(&format!("CAPTCHA required to enroll in \"{}\".", job.title));
         return false;
     }
@@ -1446,6 +1484,17 @@ async fn enroll_quest(job: &QuestJob) -> bool {
             return true;
         }
         if matches!(res.status, 400 | 401 | 403 | 404) {
+            if msg.contains("console")
+                || msg.contains("playstation")
+                || msg.contains("xbox")
+                || msg.contains("platform")
+                || msg.contains("eligible")
+            {
+                log_info(&format!(
+                    "Ignoring console-only/ineligible quest "{}".",
+                    job.title
+                ));
+            }
             mark_skipped(&job.quest_id);
         }
         return false;
@@ -1469,7 +1518,7 @@ async fn run_video_quest(job: &QuestJob) -> bool {
     let mut failures = 0u32;
     let mut stalled = 0u32;
 
-    let initial_delay = human_delay_ms(4500, 12_000).saturating_add(job.stagger_ms);
+    let initial_delay = human_delay_ms(1200, 3200).saturating_add(job.stagger_ms);
     if !sleep_quest_tick(
         quest_id,
         initial_delay,
@@ -1639,16 +1688,20 @@ async fn run_video_quest(job: &QuestJob) -> bool {
     }
 
     if last_sent < target && is_epoch_active(job.epoch) && !is_circuit_breaker_open() {
-        sleep_ms(human_delay_ms(1200, 2600)).await;
-        if is_epoch_active(job.epoch) && !is_circuit_breaker_open() {
-            let body = format!("{{\"timestamp\":{target:.3}}}");
-            let _ = discord_request(
-                Some(WriteMethod::Post),
-                &format!("/quests/{quest_id}/video-progress"),
-                Some(body),
-                2,
-            )
-            .await;
+        sleep_ms(human_delay_ms(900, 1900)).await;
+        if !is_epoch_active(job.epoch) || is_circuit_breaker_open() {
+            return false;
+        }
+        let body = format!("{{\"timestamp\":{target:.3}}}");
+        let final_res = discord_request(
+            Some(WriteMethod::Post),
+            &format!("/quests/{quest_id}/video-progress"),
+            Some(body),
+            2,
+        )
+        .await;
+        if !final_res.ok {
+            return false;
         }
     }
     update_active_progress(quest_id, target);
@@ -1683,7 +1736,7 @@ async fn run_game_quest(job: &QuestJob) -> bool {
 
     let mut current = task.current;
     let target = task.target;
-    let initial_delay = human_delay_ms(4500, 12_000).saturating_add(job.stagger_ms);
+    let initial_delay = human_delay_ms(1200, 3200).saturating_add(job.stagger_ms);
     if !sleep_quest_tick(
         quest_id,
         initial_delay,
@@ -1799,7 +1852,7 @@ async fn run_game_quest(job: &QuestJob) -> bool {
                 break;
             }
         }
-        if !has_server_prog && elapsed > 0.0 && elapsed <= 45.0 {
+        if !has_server_prog && elapsed > 0.0 {
             current = (current + elapsed.min(30.0)).min(target);
         }
         update_active_progress(quest_id, current);
@@ -1816,7 +1869,8 @@ async fn run_game_quest(job: &QuestJob) -> bool {
         if current >= target {
             break;
         }
-        let wait_ms = human_delay_ms(20_000, 25_500);
+        let rem_ms = (((target - current).max(1.0)) * 1000.0).round() as u64;
+        let wait_ms = human_delay_ms(20_000, 25_500).min(rem_ms.saturating_add(1200).max(2500));
         let display_base = STATE.with(|s| {
             s.borrow()
                 .active_progress
@@ -1861,7 +1915,7 @@ async fn claim_reward(meta: &ClaimMeta, epoch: u64) -> ClaimOutcome {
     if !is_epoch_active(epoch) || is_ts_expired(meta.rewards_expire_at_ms) || is_circuit_breaker_open() {
         return ClaimOutcome::Failed;
     }
-    sleep_ms(human_delay_ms(3000, 8000)).await;
+    sleep_ms(human_delay_ms(1400, 3200)).await;
     if !is_epoch_active(epoch) || is_ts_expired(meta.rewards_expire_at_ms) || is_circuit_breaker_open() {
         return ClaimOutcome::Failed;
     }
@@ -1889,16 +1943,17 @@ async fn claim_reward(meta: &ClaimMeta, epoch: u64) -> ClaimOutcome {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             if st.account_epoch == epoch {
-                let completed_at_ms = st
+                let (completed_at_ms, prev_kind) = st
                     .ready_to_claim
                     .get(&meta.quest_id)
-                    .map(|q| q.completed_at_ms)
-                    .unwrap_or_else(now_ms);
+                    .map(|q| (q.completed_at_ms, q.kind))
+                    .unwrap_or_else(|| (now_ms(), None));
                 st.ready_to_claim.insert(
                     meta.quest_id.clone(),
                     ReadyQuestInfo {
                         quest_id: meta.quest_id.clone(),
                         title: meta.title.clone(),
+                        kind: prev_kind,
                         orb_reward: meta.orb_reward,
                         completed_at_ms,
                         needs_captcha: true,
@@ -1907,6 +1962,7 @@ async fn claim_reward(meta: &ClaimMeta, epoch: u64) -> ClaimOutcome {
             }
         });
         refresh_user_panel();
+        ensure_ready_sync_loop(epoch);
         log_warn(&format!("CAPTCHA required to claim \"{}\".", meta.title));
         return ClaimOutcome::CaptchaRequired;
     }
@@ -1942,6 +1998,7 @@ fn mark_quest_claimed(quest_id: &str, epoch: u64) {
             return;
         }
         st.ready_to_claim.remove(quest_id);
+        st.locally_completed_at.remove(quest_id);
         st.manual_claim.remove(quest_id);
         st.enroll_captcha_quests.remove(quest_id);
     });
@@ -1998,6 +2055,7 @@ async fn execute_quest_job(job_id: u64) {
         return;
     };
 
+    let mut completed_now = false;
     if is_epoch_active(job.epoch) && enroll_quest(&job).await {
         let done = if job.task.kind == "video" {
             run_video_quest(&job).await
@@ -2005,22 +2063,30 @@ async fn execute_quest_job(job_id: u64) {
             run_game_quest(&job).await
         };
         if done && is_epoch_active(job.epoch) {
+            completed_now = true;
+            let now = now_ms();
+            // Move out of `active_progress` before adding to `ready_to_claim` so Orbs
+            // are never double-counted in both `Obtainable` and `Accumulated`.
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 if st.account_epoch == job.epoch {
+                    st.active_progress.remove(&job.quest_id);
+                    st.locally_completed_at.insert(job.quest_id.clone(), now);
                     st.ready_to_claim.insert(
                         job.quest_id.clone(),
                         ReadyQuestInfo {
                             quest_id: job.quest_id.clone(),
                             title: job.title.clone(),
+                            kind: Some(job.task.kind),
                             orb_reward: job.orb_reward,
-                            completed_at_ms: now_ms(),
+                            completed_at_ms: now,
                             needs_captcha: false,
                         },
                     );
                 }
             });
             refresh_user_panel();
+            ensure_ready_sync_loop(job.epoch);
 
             let claim_meta = ClaimMeta {
                 quest_id: job.quest_id.clone(),
@@ -2045,21 +2111,27 @@ async fn execute_quest_job(job_id: u64) {
         }
     });
     refresh_user_panel();
+
+    if completed_now && is_epoch_active(job.epoch) && watch_and_play_enabled() {
+        host::defer(TAG_QUICK_SCAN, job.epoch);
+    }
 }
 
 /// Lightweight read-only sync after the user clicks the CAPTCHA button so manually
-/// claimed quests are promptly removed from `Pronte`, pending Orbs, and the button target.
+/// claimed quests are promptly removed from pending Orbs and ready count.
 fn apply_ready_quests_snapshot(quests: &[Value], epoch: u64) -> usize {
     let now = now_ms();
     let mut fresh_ready: HashMap<String, ReadyQuestInfo> = HashMap::new();
     let mut enrolled_or_claimed: HashSet<String> = HashSet::new();
+    let mut claimed_ids: HashSet<String> = HashSet::new();
 
     for quest in quests {
         let Some(quest_id) = json_text(quest, &["id"]) else {
             continue;
         };
         if json_text(quest, &["user_status", "claimed_at"]).is_some() {
-            enrolled_or_claimed.insert(quest_id);
+            enrolled_or_claimed.insert(quest_id.clone());
+            claimed_ids.insert(quest_id);
             continue;
         }
         if json_text(quest, &["user_status", "enrolled_at"]).is_some() {
@@ -2074,6 +2146,7 @@ fn apply_ready_quests_snapshot(quests: &[Value], epoch: u64) -> usize {
                     ReadyQuestInfo {
                         quest_id,
                         title: quest_title(quest),
+                        kind: quest_primary_kind(quest),
                         orb_reward: quest_orb_reward(quest),
                         completed_at_ms,
                         needs_captcha: false,
@@ -2089,7 +2162,12 @@ fn apply_ready_quests_snapshot(quests: &[Value], epoch: u64) -> usize {
             return 0;
         }
         st.manual_enroll.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
-        st.manual_claim.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
+        st.manual_claim.retain(|qid, ts| {
+            !claimed_ids.contains(qid) && now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS
+        });
+        st.locally_completed_at.retain(|qid, ts| {
+            !claimed_ids.contains(qid) && now.saturating_sub(*ts) < LOCAL_COMPLETE_GRACE_MS
+        });
         let st = &mut *st;
         let manual_enroll = &st.manual_enroll;
         st.enroll_captcha_quests.retain(|qid, (_, ts)| {
@@ -2099,14 +2177,29 @@ fn apply_ready_quests_snapshot(quests: &[Value], epoch: u64) -> usize {
         });
 
         for (qid, info) in fresh_ready.iter_mut() {
-            let had_captcha = st.ready_to_claim.get(qid).is_some_and(|prev| prev.needs_captcha)
+            let prev = st.ready_to_claim.get(qid);
+            let had_captcha = prev.is_some_and(|p| p.needs_captcha)
                 || st.manual_claim.contains_key(qid);
             info.needs_captcha = had_captcha;
+            if info.kind.is_none() {
+                info.kind = prev.and_then(|p| p.kind);
+            }
+        }
+        for (qid, prev) in &st.ready_to_claim {
+            if !fresh_ready.contains_key(qid)
+                && !claimed_ids.contains(qid)
+                && st.locally_completed_at.contains_key(qid)
+            {
+                fresh_ready.insert(qid.clone(), prev.clone());
+            }
         }
         st.ready_to_claim = fresh_ready;
         st.ready_to_claim.len()
     });
     refresh_user_panel();
+    if remaining_ready > 0 {
+        ensure_ready_sync_loop(epoch);
+    }
     remaining_ready
 }
 
@@ -2202,6 +2295,7 @@ async fn run_quest_scan_inner(epoch: u64) {
     let mut claim_queue: Vec<ClaimMeta> = Vec::new();
     let mut fresh_ready: HashMap<String, ReadyQuestInfo> = HashMap::new();
     let mut enrolled_or_claimed: HashSet<String> = HashSet::new();
+    let mut claimed_ids: HashSet<String> = HashSet::new();
     let mut candidates: Vec<QuestCandidate> = Vec::new();
 
     for quest in quests {
@@ -2211,9 +2305,10 @@ async fn run_quest_scan_inner(epoch: u64) {
         let title = quest_title(&quest);
         let orb_reward = quest_orb_reward(&quest);
 
-        // Claimed quests are NEVER counted in `Pronte` or pending Orbs `(...)`.
+        // Claimed quests are NEVER counted in `Accumulated: +Y (N)`.
         if json_text(&quest, &["user_status", "claimed_at"]).is_some() {
-            enrolled_or_claimed.insert(quest_id);
+            enrolled_or_claimed.insert(quest_id.clone());
+            claimed_ids.insert(quest_id);
             continue;
         }
 
@@ -2227,6 +2322,7 @@ async fn run_quest_scan_inner(epoch: u64) {
                     ReadyQuestInfo {
                         quest_id: quest_id.clone(),
                         title: title.clone(),
+                        kind: quest_primary_kind(&quest),
                         orb_reward,
                         completed_at_ms,
                         needs_captcha: false,
@@ -2268,6 +2364,11 @@ async fn run_quest_scan_inner(epoch: u64) {
             continue;
         }
         if strict_safety && !enrolled && anti_ban_wait_from_start(starts) > 0 {
+            continue;
+        }
+
+        if is_console_only_or_unsupported_quest(&quest) {
+            mark_skipped(&quest_id);
             continue;
         }
 
@@ -2317,14 +2418,19 @@ async fn run_quest_scan_inner(epoch: u64) {
     }
 
     // Atomically sync completed-unclaimed quests, prune claimed/expired quests,
-    // and dynamically recalculate `Pronte`, pending Orbs, and the CAPTCHA button target.
-    STATE.with(|s| {
+    // and dynamically recalculate `Accumulated: +Y (N)` and the button target.
+    let has_ready_after = STATE.with(|s| {
         let mut st = s.borrow_mut();
         if st.account_epoch != epoch {
-            return;
+            return false;
         }
         st.manual_enroll.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
-        st.manual_claim.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
+        st.manual_claim.retain(|qid, ts| {
+            !claimed_ids.contains(qid) && now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS
+        });
+        st.locally_completed_at.retain(|qid, ts| {
+            !claimed_ids.contains(qid) && now.saturating_sub(*ts) < LOCAL_COMPLETE_GRACE_MS
+        });
         let st = &mut *st;
         let manual_enroll = &st.manual_enroll;
         st.enroll_captcha_quests.retain(|qid, (_, ts)| {
@@ -2334,13 +2440,29 @@ async fn run_quest_scan_inner(epoch: u64) {
         });
 
         for (qid, info) in fresh_ready.iter_mut() {
-            let had_captcha = st.ready_to_claim.get(qid).is_some_and(|prev| prev.needs_captcha)
+            let prev = st.ready_to_claim.get(qid);
+            let had_captcha = prev.is_some_and(|p| p.needs_captcha)
                 || st.manual_claim.contains_key(qid);
             info.needs_captcha = had_captcha;
+            if info.kind.is_none() {
+                info.kind = prev.and_then(|p| p.kind);
+            }
+        }
+        for (qid, prev) in &st.ready_to_claim {
+            if !fresh_ready.contains_key(qid)
+                && !claimed_ids.contains(qid)
+                && st.locally_completed_at.contains_key(qid)
+            {
+                fresh_ready.insert(qid.clone(), prev.clone());
+            }
         }
         st.ready_to_claim = fresh_ready;
+        !st.ready_to_claim.is_empty() || !st.enroll_captcha_quests.is_empty()
     });
     refresh_user_panel();
+    if has_ready_after {
+        ensure_ready_sync_loop(epoch);
+    }
 
     // Claim already-completed quests first. Stop claiming further quests in this pass
     // if Discord asks for a CAPTCHA so we don't trigger repeated CAPTCHA challenges.
@@ -2357,7 +2479,8 @@ async fn run_quest_scan_inner(epoch: u64) {
         return;
     }
 
-    // Prioritize already-started quests (tier 0: progress > 0, tier 1: enrolled, tier 2: new).
+    // Priority order per slot: already-started (tier 0) and already-enrolled (tier 1)
+    // always run before new quests (tier 2), without blocking free video/game slots.
     candidates.sort_by(|a, b| {
         a.priority_tier
             .cmp(&b.priority_tier)
@@ -2384,7 +2507,7 @@ async fn run_quest_scan_inner(epoch: u64) {
             continue;
         }
         if launched_now > 0 {
-            cand.job.stagger_ms = launched_now.saturating_mul(human_delay_ms(2200, 4600));
+            cand.job.stagger_ms = launched_now.saturating_mul(human_delay_ms(900, 2000));
         }
         if enqueue_quest_job(cand.job) {
             launched_now += 1;
@@ -2424,7 +2547,13 @@ async fn check_and_redeem_auto_nitro() {
     if !is_epoch_active(epoch) || is_circuit_breaker_open() {
         return;
     }
-    let ent_res = discord_request(None, "/users/@me/entitlements?exclude_ended=true", None, 1).await;
+    let ent_res = discord_request(
+        None,
+        "/users/@me/entitlements?exclude_ended=true&with_sku=true",
+        None,
+        1,
+    )
+    .await;
     if !ent_res.ok || !is_epoch_active(epoch) {
         return;
     }
@@ -2436,15 +2565,19 @@ async fn check_and_redeem_auto_nitro() {
         let list = sd.get("subscriptions").map(|v| v.items()).unwrap_or_else(|| sd.items());
         for s in list {
             let status = s.get("status").and_then(|v| v.integer()).unwrap_or(0);
-            let is_nitro = s.get("type").and_then(|v| v.integer()) == Some(1) || s.get("plan_id").is_some();
-            if (status == 1 || status == 3) && is_nitro {
-                if let Some(end_str) = json_text(&s, &["current_period_end"]).or_else(|| json_text(&s, &["trial_ends_at"])) {
+            let is_nitro = s.get("type").and_then(|v| v.integer()) == Some(1)
+                || json_text(&s, &["plan_id"]).is_some();
+            // 1 = ACTIVE, 2 = PAST_DUE, 3 = CANCELED (still active until current_period_end)
+            if matches!(status, 1 | 2 | 3) && is_nitro {
+                if let Some(end_str) = json_text(&s, &["current_period_end"])
+                    .or_else(|| json_text(&s, &["trial_ends_at"]))
+                {
                     if let Some(ts) = parse_iso_ms(&end_str) {
                         if ts > now && ts > latest_end {
                             latest_end = ts;
                         }
                     }
-                } else {
+                } else if status == 1 {
                     indefinite = true;
                 }
             }
@@ -2454,11 +2587,20 @@ async fn check_and_redeem_auto_nitro() {
     if let Some(ref ed) = ent_res.data {
         let list = ed.get("entitlements").map(|v| v.items()).unwrap_or_else(|| ed.items());
         for e in list {
-            if e.get("deleted").and_then(|v| v.boolean()) == Some(true) {
+            if e.get("deleted").and_then(|v| v.boolean()) == Some(true)
+                || e.get("consumed").and_then(|v| v.boolean()) == Some(true)
+            {
                 continue;
             }
-            let is_nitro = json_text(&e, &["sku_id"]).as_deref() == Some(NITRO_3DAY_SKU_ID)
-                || (e.get("subscription_id").is_some() && e.get("consumed").and_then(|v| v.boolean()) != Some(true));
+            let ent_type = e.get("type").and_then(|v| v.integer());
+            let sku_id = json_text(&e, &["sku_id"]);
+            let sku_is_nitro = sku_id
+                .as_deref()
+                .is_some_and(|id| NITRO_SKU_IDS.contains(&id))
+                || json_field(&e, &["sku", "product_line"]).and_then(|v| v.integer()) == Some(1);
+            let has_sub_id = json_text(&e, &["subscription_id"]).is_some();
+            // 2 = PREMIUM_SUBSCRIPTION, 11 = FRACTIONAL_REDEMPTION (3-day Orbs Nitro)
+            let is_nitro = matches!(ent_type, Some(2) | Some(11)) || sku_is_nitro || has_sub_id;
             if !is_nitro {
                 continue;
             }
@@ -2468,13 +2610,13 @@ async fn check_and_redeem_auto_nitro() {
                         latest_end = ts;
                     }
                 }
-            } else {
+            } else if ent_type == Some(2) || has_sub_id {
                 indefinite = true;
             }
         }
     }
 
-    if indefinite || (latest_end > now && latest_end - now > ONE_DAY_MS) {
+    if indefinite || (latest_end > now && latest_end.saturating_sub(now) >= NITRO_RENEW_THRESHOLD_MS) {
         let cleared = STATE.with(|s| {
             let mut st = s.borrow_mut();
             if st.account_epoch == epoch && st.nitro_captcha_pending {
@@ -2731,14 +2873,14 @@ fn define_plugin_settings() {
         Spec {
             key: "autoNitro".to_owned(),
             title: "Auto-Nitro".to_owned(),
-            description: Some("Checks real Nitro status and Orbs balance, then redeems 3-day Nitro when inactive or expiring within 24h.".to_owned()),
+            description: Some("Checks real Nitro status and Orbs balance, then redeems 3-day Nitro when inactive or expiring within 12h.".to_owned()),
             kind: Kind::Switch(SwitchSpec { default: false, holds: None }),
         },
         Spec {
             key: "orbsOnly".to_owned(),
             title: "Orbs Only".to_owned(),
             description: Some("ON: targets only quests rewarding Discord Orbs. OFF: completes all supported quests.".to_owned()),
-            kind: Kind::Switch(SwitchSpec { default: false, holds: None }),
+            kind: Kind::Switch(SwitchSpec { default: true, holds: None }),
         },
         Spec {
             key: "donationsButton".to_owned(),
@@ -2760,7 +2902,7 @@ struct MissionComplete;
 #[sunbird_sdk::plugin(
     grants: [discord_write, http],
     description: "Automates Discord Quests with human-like pacing, profile-bar progress panel, and Auto-Nitro via Orbs.",
-    version: "1.0.2",
+    version: "1.0.3",
     author: "d4ruerk",
 )]
 impl Plugin for MissionComplete {
@@ -2788,10 +2930,12 @@ impl Plugin for MissionComplete {
     async fn deferred(tag: u32, id: u64) {
         match tag {
             TAG_SCAN_LOOP => {
-                sleep_ms(human_delay_ms(2200, 4800)).await;
+                if id == 0 {
+                    sleep_ms(human_delay_ms(500, 1100)).await;
+                }
                 run_quest_scan().await;
                 sleep_ms(human_delay_ms(SCAN_INTERVAL_MIN_MS, SCAN_INTERVAL_MAX_MS)).await;
-                host::defer(TAG_SCAN_LOOP, 0);
+                host::defer(TAG_SCAN_LOOP, 1);
             }
             TAG_NITRO_LOOP => {
                 sleep_ms(human_delay_ms(5000, 12_000)).await;
@@ -2802,21 +2946,50 @@ impl Plugin for MissionComplete {
             TAG_RUN_QUEST => {
                 execute_quest_job(id).await;
             }
-            TAG_POST_CAPTCHA_SYNC => {
-                let before_count = STATE.with(|s| s.borrow().ready_to_claim.len());
-                sleep_ms(human_delay_ms(28_000, 36_000)).await;
-                let after_first = sync_ready_quests_only(id).await;
-                // If the user is still completing the CAPTCHA in browser, do one final gentle check ~55s later.
-                if after_first.is_some_and(|rem| rem > 0 && rem >= before_count) && is_epoch_active(id) {
-                    sleep_ms(human_delay_ms(48_000, 62_000)).await;
-                    let _ = sync_ready_quests_only(id).await;
+            TAG_QUICK_SCAN => {
+                sleep_ms(human_delay_ms(1200, 2600)).await;
+                if is_epoch_active(id) && watch_and_play_enabled() {
+                    run_quest_scan().await;
                 }
-                STATE.with(|s| {
-                    let mut st = s.borrow_mut();
-                    if st.account_epoch == id {
-                        st.post_captcha_sync_pending = false;
-                    }
+            }
+            TAG_READY_SYNC_LOOP => {
+                sleep_ms(human_delay_ms(READY_SYNC_MIN_MS, READY_SYNC_MAX_MS)).await;
+                if !is_epoch_active(id) {
+                    return;
+                }
+                let has_pending = STATE.with(|s| {
+                    let st = s.borrow();
+                    !st.ready_to_claim.is_empty() || !st.enroll_captcha_quests.is_empty()
                 });
+                if !has_pending {
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        if st.account_epoch == id {
+                            st.ready_sync_scheduled = false;
+                        }
+                    });
+                    return;
+                }
+                let before = STATE.with(|s| s.borrow().ready_to_claim.len());
+                if let Some(after) = sync_ready_quests_only(id).await {
+                    if after < before {
+                        let _ = refresh_orbs_balance(id).await;
+                    }
+                }
+                let still_pending = STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    if st.account_epoch != id {
+                        return false;
+                    }
+                    let pending = !st.ready_to_claim.is_empty() || !st.enroll_captcha_quests.is_empty();
+                    if !pending {
+                        st.ready_sync_scheduled = false;
+                    }
+                    pending
+                });
+                if still_pending {
+                    host::defer(TAG_READY_SYNC_LOOP, id);
+                }
             }
             _ => {}
         }
@@ -2825,6 +2998,19 @@ impl Plugin for MissionComplete {
     async fn setting_changed(key: String, value: SettingValue) {
         if key == "watchAndPlay" || key == "orbsOnly" || key == "banPrevention" {
             refresh_user_panel();
+        }
+        if key == "autoNitro" {
+            match value {
+                SettingValue::Switch(true) => {
+                    check_and_redeem_auto_nitro().await;
+                }
+                SettingValue::Switch(false) => {
+                    STATE.with(|s| s.borrow_mut().nitro_captcha_pending = false);
+                    refresh_user_panel();
+                }
+                _ => {}
+            }
+            return;
         }
         let trigger_scan = match (key.as_str(), value) {
             ("watchAndPlay", SettingValue::Switch(true)) => true,
@@ -2844,11 +3030,7 @@ impl Plugin for MissionComplete {
         }
     }
 
-    async fn ui_event(tag: u32, event: UiEvent, _place: Place) {
-        if tag == TAG_BTN_OPEN_CAPTCHA && matches!(event, UiEvent::Press) {
-            open_last_captcha();
-        }
-    }
+    async fn ui_event(_tag: u32, _event: UiEvent, _place: Place) {}
 
     async fn account_switched(_user: u64) {
         STATE.with(|s| {
@@ -2864,9 +3046,10 @@ impl Plugin for MissionComplete {
             st.manual_enroll.clear();
             st.manual_claim.clear();
             st.ready_to_claim.clear();
+            st.locally_completed_at.clear();
             st.enroll_captcha_quests.clear();
             st.nitro_captcha_pending = false;
-            st.post_captcha_sync_pending = false;
+            st.ready_sync_scheduled = false;
             st.total_orbs = None;
             st.global_cooldown_until = 0;
             st.circuit_breaker_until = 0;
