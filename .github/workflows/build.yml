@@ -25,10 +25,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Read version & draft changelog
+      - name: Read version, SDK rev & draft changelog
         id: bump
         run: |
-          python3 - << 'EOF'
+          python3 - << 'PYEOF'
           import os, pathlib, re, subprocess
 
           def sh(*args):
@@ -46,6 +46,9 @@ jobs:
           new_tag = f"v{new_version}"
           if prev_tag == new_tag:
               prev_tag = tags[1] if len(tags) > 1 else ""
+
+          rev_m = re.search(r'rev\s*=\s*"([^"]+)"', cargo_text)
+          sdk_rev = rev_m.group(1) if rev_m else "unknown"
 
           rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
           raw_commits = sh("git", "log", rev_range, "--no-merges", "--pretty=format:%s").splitlines()
@@ -70,16 +73,28 @@ jobs:
               out.write(f"new_version={new_version}\n")
               out.write(f"new_tag={new_tag}\n")
               out.write(f"prev_tag={prev_tag}\n")
-          print(f"Bumped {prev_tag or 'initial'} -> {new_tag}")
-          EOF
+              out.write(f"sdk_rev={sdk_rev}\n")
+          print(f"Bumped {prev_tag or 'initial'} -> {new_tag} (sdk_rev={sdk_rev[:8]})")
+          PYEOF
+
+      - name: Cache Binaryen (wasm-opt)
+        id: cache-binaryen
+        uses: actions/cache@v4
+        with:
+          path: ~/binaryen
+          key: binaryen-linux-x64-v1
 
       - name: Install Binaryen (wasm-opt)
+        if: steps.cache-binaryen.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           URL=$(gh api repos/WebAssembly/binaryen/releases/latest --jq '.assets[] | select(.name | endswith("-x86_64-linux.tar.gz")) | .browser_download_url' | head -n 1)
           mkdir -p "$HOME/binaryen"
           curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$HOME/binaryen"
+
+      - name: Add Binaryen to PATH
+        run: |
           echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/binaryen/bin/wasm-opt" --version
 
@@ -88,10 +103,23 @@ jobs:
         with:
           targets: wasm32-wasip2, wasm32-unknown-unknown
 
+      - name: Cache Sunbird plugin-pack
+        id: cache-plugin-pack
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/plugin-pack
+          key: plugin-pack-${{ runner.os }}-${{ steps.bump.outputs.sdk_rev }}
+
       - name: Install Sunbird plugin-pack
+        if: steps.cache-plugin-pack.outputs.cache-hit != 'true'
         run: |
-          REV=$(grep -oP 'rev\s*=\s*"\K[^"]+' mission-complete/Cargo.toml | head -n 1)
-          cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev "$REV" plugin-pack
+          cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev "${{ steps.bump.outputs.sdk_rev }}" plugin-pack
+
+      - name: Cache Cargo dependencies & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mission-complete
+          cache-on-failure: false
 
       - name: Compile & pack mission-complete.wasm
         run: |
