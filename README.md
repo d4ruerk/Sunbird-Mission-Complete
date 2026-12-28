@@ -31,20 +31,6 @@ Compatible with other Sunbird plugins and themes (including `desktop-themes`, `c
 
 ## Installation
 
-### 1. Install Discord Phoenix & Sunbird
-
-- **Linux (`x86_64` / `arm64`)**: Make sure `brotli` or `node` is installed, then run:
-```bash
-curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
-```
-- **Windows 11 (`x86_64` / `arm64`)**: Download Discord Phoenix and the Sunbird launcher for your CPU from [sunbird.tools](https://sunbird.tools/) and run it. Sunbird installs to `%LOCALAPPDATA%\Sunbird` and creates Start Menu and Desktop shortcuts.
-- **macOS (Apple Silicon & Intel)**: Quit Discord Phoenix and Sunbird, make sure `brotli` or `node` is installed, then run in Terminal and keep **"Install Sunbird for it"** selected (installs to `~/Applications/Discord Phoenix`):
-```bash
-curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
-```
-
-### 2. Install Mission Complete (Linux, Windows 11 & macOS)
-
 1. Download `mission-complete.wasm` from the [Latest Release](https://github.com/d4ruerk/Sunbird-Mission-Complete/releases/latest).
 2. Open Discord Phoenix and navigate to **Settings → Sunbird → Plugins**.
 3. Click **+ File** (*Install from file*) and select `mission-complete.wasm`.
