@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Bump (+0.0.1), Build .wasm & Release
+    name: Read Version, Build .wasm & Release
     if: "!contains(github.event.head_commit.message, '[skip ci]') && !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
     steps:
@@ -25,7 +25,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Bump version (+0.0.1) & draft changelog
+      - name: Read version & draft changelog
         id: bump
         run: |
           python3 - << 'EOF'
@@ -40,24 +40,12 @@ jobs:
           cargo_path = pathlib.Path("mission-complete/Cargo.toml")
           cargo_text = cargo_path.read_text(encoding="utf-8")
 
-          if prev_tag:
-              major, minor, patch = map(int, prev_tag[1:].split("."))
-          else:
-              m = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', cargo_text, re.M)
-              major, minor, patch = map(int, m.groups()) if m else (1, 0, 0)
-
-          new_version = f"{major}.{minor}.{patch + 1}"
+          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.M)
+          assert m, "version field not found in mission-complete/Cargo.toml"
+          new_version = m.group(1)
           new_tag = f"v{new_version}"
-
-          new_cargo, n = re.subn(r'^(version\s*=\s*")[^"]+(")', rf'\g<1>{new_version}\2', cargo_text, count=1, flags=re.M)
-          assert n == 1, "version field not found in mission-complete/Cargo.toml"
-          cargo_path.write_text(new_cargo, encoding="utf-8")
-
-          lib_path = pathlib.Path("mission-complete/src/lib.rs")
-          lib_text = lib_path.read_text(encoding="utf-8")
-          new_lib, ln = re.subn(r'(version\s*:\s*")\d+\.\d+\.\d+(")', rf'\g<1>{new_version}\2', lib_text, count=1)
-          if ln:
-              lib_path.write_text(new_lib, encoding="utf-8")
+          if prev_tag == new_tag:
+              prev_tag = tags[1] if len(tags) > 1 else ""
 
           rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
           raw_commits = sh("git", "log", rev_range, "--no-merges", "--pretty=format:%s").splitlines()
@@ -122,16 +110,18 @@ jobs:
           } >> release_notes.md
           ls -lh dist/
 
-      - name: Commit bumped version & push tag
+      - name: Push release tag
         run: |
           AUTHOR_NAME=$(git log -1 --format='%an')
           AUTHOR_EMAIL=$(git log -1 --format='%ae')
           git config user.name "$AUTHOR_NAME"
           git config user.email "$AUTHOR_EMAIL"
-          git add -u mission-complete/
-          git diff --cached --quiet || git commit -m "release: ${{ steps.bump.outputs.new_tag }} [skip ci]"
-          git tag -a "${{ steps.bump.outputs.new_tag }}" -m "Mission Complete ${{ steps.bump.outputs.new_version }}"
-          git push origin HEAD:main --follow-tags
+          if ! git rev-parse "${{ steps.bump.outputs.new_tag }}" >/dev/null 2>&1; then
+            git tag -a "${{ steps.bump.outputs.new_tag }}" -m "Mission Complete ${{ steps.bump.outputs.new_version }}"
+            git push origin "${{ steps.bump.outputs.new_tag }}"
+          else
+            echo "Tag ${{ steps.bump.outputs.new_tag }} already exists; skipping tag push."
+          fi
 
       - name: Upload .wasm artifact
         uses: actions/upload-artifact@v4
