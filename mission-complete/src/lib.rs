@@ -2090,6 +2090,7 @@ fn apply_ready_quests_snapshot(quests: &[Value], epoch: u64) -> usize {
         }
         st.manual_enroll.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
         st.manual_claim.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
+        let st = &mut *st;
         let manual_enroll = &st.manual_enroll;
         st.enroll_captcha_quests.retain(|qid, (_, ts)| {
             !enrolled_or_claimed.contains(qid)
@@ -2324,6 +2325,7 @@ async fn run_quest_scan_inner(epoch: u64) {
         }
         st.manual_enroll.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
         st.manual_claim.retain(|_, ts| now.saturating_sub(*ts) < MANUAL_ACTION_TTL_MS);
+        let st = &mut *st;
         let manual_enroll = &st.manual_enroll;
         st.enroll_captcha_quests.retain(|qid, (_, ts)| {
             !enrolled_or_claimed.contains(qid)
