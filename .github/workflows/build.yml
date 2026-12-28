@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - "mission-complete/**"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 permissions:
@@ -106,7 +107,7 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           components: ""
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2, wasm32-unknown-unknown
 
       - name: Cache Sunbird plugin-pack
         id: cache-plugin-pack
