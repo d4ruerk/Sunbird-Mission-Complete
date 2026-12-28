@@ -129,7 +129,7 @@ jobs:
           git config user.name "$AUTHOR_NAME"
           git config user.email "$AUTHOR_EMAIL"
           git add -u mission-complete/
-          git commit -m "release: ${{ steps.bump.outputs.new_tag }} [skip ci]"
+          git diff --cached --quiet || git commit -m "release: ${{ steps.bump.outputs.new_tag }} [skip ci]"
           git tag -a "${{ steps.bump.outputs.new_tag }}" -m "Mission Complete ${{ steps.bump.outputs.new_version }}"
           git push origin HEAD:main --follow-tags
 
