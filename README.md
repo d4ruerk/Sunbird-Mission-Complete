@@ -1,6 +1,6 @@
 # Mission Complete
 
-Sunbird plugin for **Discord Phoenix** (compiled to WebAssembly `.wasm`) that automates Discord Quests 24/7 with always-on human-like pacing, configurable Ban Prevention, and optional Auto-Nitro via Orbs.
+Sunbird plugin for **Discord Phoenix** (compiled to WebAssembly `.wasm`) that automates Discord Quests 24/7 with always-on human-like pacing, configurable Ban Prevention, a native User Panel status widget above the profile bar, and optional Auto-Nitro via Orbs.
 
 ## Compatibility
 
@@ -12,13 +12,17 @@ Discord Phoenix with Sunbird supports all three major desktop platforms, and `mi
 | **Windows 11** | x86_64, arm64 | Supported |
 | **macOS** | Apple Silicon, Intel | Supported |
 
+Compatible with other Sunbird plugins and themes (including `desktop-themes`, `call-timer`, `clear-urls`, `disable-call-idle`, `fakenitro`, `member-count`, `no-f1`, `no-telemetry`, and `server-details`) by using only Sunbird's native `UserPanel` API without custom CSS injection, view patches, or overlapping hooks.
+
 ## Features
 
-- **24/7 Ban Prevention**: No fixed daytime restrictions. When **ON**, newly released quests wait 24 hours after `starts_at` (older quests start immediately) with a limit of **1 video + 1 game** at a time. When **OFF**, quests run immediately with up to **1 video + 2 games**.
+- **Native Profile-Bar Status Panel (No Notification Spam)**: Replaces intrusive notifications with a compact panel above the profile bar showing the active quest title, completion percentage, live progress bar, current/total video or session duration, Orbs earned vs. accumulated (`+100 (800)`), ready-to-claim count, and a one-click button to open the latest CAPTCHA quest directly in Discord.
+- **Smart Priority for Already-Started Quests**: Automatically prioritizes quests that are already in progress (highest progress first) or already enrolled before enrolling and starting new quests.
+- **24/7 Ban Prevention & True Concurrency**: No fixed daytime restrictions. When **ON**, newly released quests wait 24 hours after `starts_at` (older and already-enrolled quests start immediately) with up to **1 video + 1 game** running concurrently. When **OFF**, quests run immediately with up to **1 video + 2 games**.
 - **Always-On Human-Like Pacing**: Active in both modes — real-time `<= 1.0x` video progression with occasional pauses, Gaussian heartbeats (~20–25.5s), and randomized enroll, launch, claim, and stagger delays.
-- **Auto-Nitro via Orbs (Optional)**: Automatically checks your Orbs balance and redeems eligible Nitro rewards when enabled, sending a notification if Discord requires manual CAPTCHA verification.
-- **Manual Quest Picker (`/finish`)**: Pick and complete a specific quest on demand, with protection against future (`not_started`) quests.
-- **Direct Browser Links**: Donations and GitHub buttons open directly in your system browser.
+- **Auto-Nitro via Orbs (Optional)**: Automatically checks your Orbs balance and redeems eligible 3-day Nitro rewards when enabled, surfacing manual CAPTCHA prompts in the profile-bar panel instead of system notifications.
+- **Manual Quest Picker (`/finish`)**: Pick and complete or claim a specific quest on demand, with protection against duplicate runs and future (`not_started`) quests.
+- **Multi-Account Safe**: Cleanly resets quest state and refreshes Orbs when switching accounts on Desktop Phoenix.
 
 ## Requirements
 
