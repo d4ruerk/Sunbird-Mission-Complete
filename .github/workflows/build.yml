@@ -19,6 +19,10 @@ jobs:
     name: Read Version, Build .wasm & Release
     if: "!contains(github.event.head_commit.message, '[skip ci]') && !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_TERM_COLOR: always
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -101,7 +105,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@nightly
         with:
-          targets: wasm32-wasip2, wasm32-unknown-unknown
+          components: ""
+          targets: wasm32-wasip2
 
       - name: Cache Sunbird plugin-pack
         id: cache-plugin-pack
@@ -119,7 +124,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: mission-complete
-          cache-on-failure: false
+          cache-on-failure: true
+          save-if: "true"
 
       - name: Compile & pack mission-complete.wasm
         run: |

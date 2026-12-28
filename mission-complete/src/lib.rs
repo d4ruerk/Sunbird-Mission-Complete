@@ -1491,7 +1491,7 @@ async fn enroll_quest(job: &QuestJob) -> bool {
                 || msg.contains("eligible")
             {
                 log_info(&format!(
-                    "Ignoring console-only/ineligible quest "{}".",
+                    "Ignoring console-only/ineligible quest \"{}\".",
                     job.title
                 ));
             }
