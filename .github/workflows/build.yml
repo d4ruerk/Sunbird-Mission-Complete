@@ -133,16 +133,6 @@ jobs:
           mkdir -p dist
           plugin-pack mission-complete --out dist
           test -s dist/mission-complete.wasm
-          SIZE_KB=$(awk "BEGIN {printf \"%.1f\", $(stat -c%s dist/mission-complete.wasm)/1024}")
-          SHA256=$(sha256sum dist/mission-complete.wasm | awk '{print $1}')
-          {
-            echo ""
-            echo "## Package Details"
-            echo ""
-            echo "- Compiled WebAssembly plugin: \`mission-complete.wasm\` (${SIZE_KB} KB)"
-            echo "- SHA-256: \`${SHA256}\`"
-            echo "- Built automatically with Rust (\`sunbird-sdk\`) and \`plugin-pack\` for Linux, Windows 11, and macOS."
-          } >> release_notes.md
           ls -lh dist/
 
       - name: Push release tag
