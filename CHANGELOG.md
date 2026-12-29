@@ -5,9 +5,11 @@
 - Fixed video quest detection and simulation reliability: added `WATCH_VIDEO_ON_DESKTOP` and fallback `WATCH_VIDEO_ON_MOBILE` support, tighter 5.2–7.8s real-time progress steps, sibling video key parsing, automatic recovery from transient `403`/`400` enrollment/progress responses via `/quests/@me`, and server-confirmed completion before claiming.
 - Updated quest chaining delay: when **Ban Prevention** is **ON**, each new quest starts after a randomized **1–8 second** delay after finishing the previous one; when **Ban Prevention** is **OFF**, the next quest starts immediately (**0s** wait, no stagger or pre-enroll delay).
 - Prevented missed follow-up scans when a quick scan fires during an active periodic scan, and triggered immediate slot refill if a quest is skipped.
-- Fixed User Panel right-aligned percentage overflow on longer quest titles by recalibrating character widths against Discord's proportional font (`PANEL_ROW_NBSP_WIDTH = 95.0`).
 - Freed completed quest slots and scheduled the next quest immediately before running reward claims (and launched queued candidates before `claim_queue` during scans), preventing unclaimed rewards or claim CAPTCHAs/errors from blocking the next game or video quest.
+- Added `locally_completed_at` grace guard in quest scanning so stale `/quests/@me` snapshots cannot restart a quest that just completed locally.
+- Recalibrated User Panel right-aligned percentage padding (`PANEL_ROW_NBSP_WIDTH = 100.0`) so percentages stay aligned to the right edge without clipping long titles.
 - Hid the bottom progress bar and timestamps in the User Panel whenever 2 or more quests are active simultaneously OR when only a completed quest remains to be displayed.
+- Updated `Obtainable` subtitle calculation to count only active quests and display `Obtainable: ?` for non-Orb (item) quests.
 
 ## 1.0.3
 
