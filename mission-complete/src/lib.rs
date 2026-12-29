@@ -17,7 +17,7 @@ use sunbird::plugin::{
 };
 
 const PLUGIN_NAME: &str = "Mission Complete";
-const PLUGIN_VERSION: &str = "1.0.3";
+const PLUGIN_VERSION: &str = "1.0.4";
 const GITHUB_URL: &str = "https://github.com/d4ruerk/Sunbird-Mission-Complete";
 const DONATE_URL: &str = "https://ko-fi.com/d4ruerk";
 
@@ -53,7 +53,10 @@ const PROGRESS_TICK_MS: u64 = 250;
 const IDLE_TICK_MS: u64 = 1_000;
 const SUSPEND_JUMP_THRESHOLD_MS: u64 = 15_000;
 
-const PANEL_ROW_NBSP_WIDTH: f64 = 85.0;
+const NEXT_QUEST_DELAY_MIN_MS: u64 = 1_000;
+const NEXT_QUEST_DELAY_MAX_MS: u64 = 8_000;
+
+const PANEL_ROW_NBSP_WIDTH: f64 = 100.0;
 
 const TAG_SCAN_LOOP: u32 = 1;
 const TAG_NITRO_LOOP: u32 = 2;
@@ -62,9 +65,9 @@ const TAG_RUN_QUEST: u32 = 4;
 const TAG_QUICK_SCAN: u32 = 7;
 const TAG_READY_SYNC_LOOP: u32 = 8;
 
-const VIDEO_TASKS_DESKTOP_SAFE: &[&str] = &["WATCH_VIDEO"];
-const VIDEO_TASKS_DESKTOP_ALL: &[&str] = &["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"];
-const VIDEO_TASKS_MOBILE: &[&str] = &["WATCH_VIDEO_ON_MOBILE", "WATCH_VIDEO"];
+const VIDEO_TASKS_DESKTOP_SAFE: &[&str] = &["WATCH_VIDEO", "WATCH_VIDEO_ON_DESKTOP", "WATCH_VIDEO_ON_MOBILE"];
+const VIDEO_TASKS_DESKTOP_ALL: &[&str] = &["WATCH_VIDEO", "WATCH_VIDEO_ON_DESKTOP", "WATCH_VIDEO_ON_MOBILE"];
+const VIDEO_TASKS_MOBILE: &[&str] = &["WATCH_VIDEO_ON_MOBILE", "WATCH_VIDEO", "WATCH_VIDEO_ON_DESKTOP"];
 const GAME_TASKS_DESKTOP_SAFE: &[&str] = &["PLAY_ON_DESKTOP", "PLAY_ON_DESKTOP_V2"];
 const GAME_TASKS_DESKTOP_ALL: &[&str] = &["PLAY_ON_DESKTOP", "PLAY_ON_DESKTOP_V2", "PLAY_ACTIVITY"];
 const UNSUPPORTED_REQUIRED_TASKS: &[&str] = &[
@@ -146,6 +149,7 @@ struct PluginState {
     rng: u64,
     account_epoch: u64,
     scan_epoch: Option<u64>,
+    rescan_requested: bool,
     next_job_id: u64,
     pending_jobs: HashMap<u64, QuestJob>,
     active_ids: HashSet<String>,
@@ -180,6 +184,7 @@ impl Default for PluginState {
             rng: 0x9E37_79B9_7F4A_7C15,
             account_epoch: 1,
             scan_epoch: None,
+            rescan_requested: false,
             next_job_id: 1,
             pending_jobs: HashMap::new(),
             active_ids: HashSet::new(),
@@ -572,18 +577,24 @@ fn quest_kind_icon(kind: Option<&'static str>) -> &'static str {
 fn char_width_nbsp(c: char) -> f64 {
     if c == ' ' || c == '\u{00A0}' {
         1.0
-    } else if matches!(c, 'i' | 'l' | 't' | 'f' | 'r' | 'j' | 'I' | '1' | ':' | '.' | '-' | '\'' | '!' | '|' | ',' | ';') {
-        1.1
-    } else if matches!(c, 'W' | 'M' | 'Q' | 'G' | 'O' | '%' | '@' | '#' | '&') {
-        2.6
+    } else if matches!(c, 'i' | 'l' | 'j' | 'I' | '|' | '!' | '.' | ',' | ';' | ':' | '\'' | '`') {
+        1.25
+    } else if matches!(c, 'r' | 't' | 'f' | '(' | ')' | '-' | '/' | '"') {
+        1.70
+    } else if matches!(c, 'w' | 'm' | 'W' | 'M' | '@') {
+        3.45
+    } else if matches!(c, 'Q' | 'G' | 'O' | 'D' | 'H' | 'N' | 'U' | '%' | '#' | '&') {
+        3.05
     } else if c.is_ascii_uppercase() {
-        2.2
+        2.75
+    } else if c.is_ascii_digit() {
+        2.40
     } else if c.is_ascii() {
-        1.8
+        2.35
     } else if (c as u32) >= 0x2000 {
-        3.6
+        5.60
     } else {
-        1.8
+        2.35
     }
 }
 
@@ -595,8 +606,8 @@ fn truncate_to_nbsp_width(text: &str, max_width: f64) -> String {
     if visual_width_nbsp(text) <= max_width {
         return text.to_owned();
     }
-    let ellipsis_w = 1.8;
-    let limit = (max_width - ellipsis_w).max(6.0);
+    let ellipsis_w = 2.4;
+    let limit = (max_width - ellipsis_w).max(8.0);
     let mut out = String::new();
     let mut w = 0.0;
     for ch in text.chars() {
@@ -623,8 +634,11 @@ fn format_panel_row(icon: &str, title: &str, right_badge: &str) -> String {
     format!("{left}{spacer}{right_badge}")
 }
 
-fn format_orbs_subtitle(obtainable_orbs: u64, pending_orbs: u64, ready_count: usize) -> String {
-    format!("Obtainable: +{obtainable_orbs} - Accumulated: +{pending_orbs} ({ready_count})")
+fn format_orbs_subtitle(obtainable_orbs: Option<u64>, pending_orbs: u64, ready_count: usize) -> String {
+    match obtainable_orbs {
+        Some(orbs) => format!("Obtainable: +{orbs} - Accumulated: +{pending_orbs} ({ready_count})"),
+        None => format!("Obtainable: ? - Accumulated: +{pending_orbs} ({ready_count})"),
+    }
 }
 
 fn sorted_active_quests(st: &PluginState) -> Vec<ActiveQuestView> {
@@ -658,13 +672,22 @@ fn build_user_panel(st: &PluginState) -> Option<Panel> {
 
     let active_list = sorted_active_quests(st);
     if let Some(primary) = active_list.first() {
-        let ratio = if primary.target > 0.0 {
-            (primary.current / primary.target).clamp(0.0, 1.0)
+        let progress = if active_list.len() == 1 {
+            let ratio = if primary.target > 0.0 {
+                (primary.current / primary.target).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cur_sec = progress_display_sec(primary.current, primary.target);
+            let end_sec = target_display_sec(primary.target);
+            Some(PanelProgress {
+                value: ratio as f32,
+                start: format_seconds(cur_sec),
+                end: format_seconds(end_sec),
+            })
         } else {
-            0.0
+            None
         };
-        let cur_sec = progress_display_sec(primary.current, primary.target);
-        let end_sec = target_display_sec(primary.target);
 
         let title = active_list
             .iter()
@@ -675,7 +698,8 @@ fn build_user_panel(st: &PluginState) -> Option<Panel> {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let obtainable_orbs: u64 = active_list.iter().map(|q| q.orb_reward).sum();
+        let obtainable_sum: u64 = active_list.iter().map(|q| q.orb_reward).sum();
+        let obtainable_orbs = if obtainable_sum > 0 { Some(obtainable_sum) } else { None };
         let subtitle = format_orbs_subtitle(obtainable_orbs, pending_orbs, ready_count);
 
         let buttons = Vec::new();
@@ -684,28 +708,21 @@ fn build_user_panel(st: &PluginState) -> Option<Panel> {
             image: None,
             title,
             subtitle,
-            progress: Some(PanelProgress {
-                value: ratio as f32,
-                start: format_seconds(cur_sec),
-                end: format_seconds(end_sec),
-            }),
+            progress,
             buttons,
         });
     }
 
     if let Some(latest) = latest_unclaimed {
-        let subtitle = format_orbs_subtitle(0, pending_orbs, ready_count);
+        let obtainable_orbs = if latest.orb_reward > 0 { Some(0) } else { None };
+        let subtitle = format_orbs_subtitle(obtainable_orbs, pending_orbs, ready_count);
         let icon = quest_kind_icon(latest.kind);
         if latest.needs_captcha || has_claim_captcha {
             return Some(Panel {
                 image: None,
                 title: format_panel_row(icon, &latest.title, "CAPTCHA"),
                 subtitle,
-                progress: Some(PanelProgress {
-                    value: 1.0,
-                    start: "100%".to_owned(),
-                    end: "CAPTCHA".to_owned(),
-                }),
+                progress: None,
                 buttons: Vec::new(),
             });
         }
@@ -713,11 +730,7 @@ fn build_user_panel(st: &PluginState) -> Option<Panel> {
             image: None,
             title: format_panel_row(icon, &latest.title, "100%"),
             subtitle,
-            progress: Some(PanelProgress {
-                value: 1.0,
-                start: "100%".to_owned(),
-                end: "Ready".to_owned(),
-            }),
+            progress: None,
             buttons: Vec::new(),
         });
     }
@@ -896,6 +909,7 @@ async fn sleep_quest_tick(
 fn update_active_progress(quest_id: &str, current: f64) {
     let should_refresh = STATE.with(|s| {
         let mut st = s.borrow_mut();
+        let multi_active = st.active_progress.len() > 1;
         let Some(entry) = st.active_progress.get_mut(quest_id) else {
             return false;
         };
@@ -905,7 +919,12 @@ fn update_active_progress(quest_id: &str, current: f64) {
 
         let new_sec = progress_display_sec(next, entry.target);
         let new_pct = progress_display_pct(next, entry.target);
-        if new_sec != entry.last_rendered_sec || new_pct != entry.last_rendered_pct {
+        let changed = if multi_active {
+            new_pct != entry.last_rendered_pct
+        } else {
+            new_sec != entry.last_rendered_sec || new_pct != entry.last_rendered_pct
+        };
+        if changed {
             entry.last_rendered_sec = new_sec;
             entry.last_rendered_pct = new_pct;
             return true;
@@ -1151,6 +1170,31 @@ fn extract_progress_value(root: &Value, task_type: &str) -> Option<f64> {
     json_f64(root, &["progress", task_type, "value"])
         .or_else(|| json_f64(root, &["progress", task_type]))
         .map(|v| v.max(0.0))
+}
+
+fn extract_video_progress_value(root: &Value, task_type: &str) -> Option<f64> {
+    if let Some(v) = extract_progress_value(root, task_type) {
+        return Some(v);
+    }
+    for &fallback in VIDEO_TASKS_DESKTOP_ALL {
+        if fallback != task_type {
+            if let Some(v) = extract_progress_value(root, fallback) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn is_video_completed_in_status(root: &Value, task_type: &str) -> bool {
+    if json_text(root, &["completed_at"]).is_some()
+        || json_text(root, &["progress", task_type, "completed_at"]).is_some()
+    {
+        return true;
+    }
+    VIDEO_TASKS_DESKTOP_ALL
+        .iter()
+        .any(|&t| t != task_type && json_text(root, &["progress", t, "completed_at"]).is_some())
 }
 
 fn task_progress(quest: &Value, task_type: &str) -> f64 {
@@ -1431,7 +1475,9 @@ async fn enroll_quest(job: &QuestJob) -> bool {
     if blocked {
         return false;
     }
-    sleep_ms(human_delay_ms(700, 1800)).await;
+    if ban_prevention_enabled() {
+        sleep_ms(human_delay_ms(250, 650)).await;
+    }
     if !is_epoch_active(job.epoch)
         || is_circuit_breaker_open()
         || is_ts_expired(job.expires_at_ms)
@@ -1508,34 +1554,55 @@ async fn enroll_quest(job: &QuestJob) -> bool {
     true
 }
 
+async fn fetch_single_quest_status(quest_id: &str, epoch: u64) -> Option<Value> {
+    if !is_epoch_active(epoch) || is_circuit_breaker_open() {
+        return None;
+    }
+    let res = discord_request(None, "/quests/@me", None, 1).await;
+    if !res.ok || !is_epoch_active(epoch) {
+        return None;
+    }
+    let data = res.data?;
+    let quests = data.get("quests").map(|q| q.items()).unwrap_or_else(|| data.items());
+    quests
+        .into_iter()
+        .find(|q| json_text(q, &["id"]).as_deref() == Some(quest_id))
+}
+
 async fn run_video_quest(job: &QuestJob) -> bool {
     let quest_id = &job.quest_id;
     let title = &job.title;
     let task = &job.task;
     let mut current = task.current;
     let target = task.target;
-    let mut last_sent = current;
     let mut failures = 0u32;
     let mut stalled = 0u32;
+    let mut recheck_attempts = 0u32;
+    let mut server_confirmed_complete = false;
 
-    let initial_delay = human_delay_ms(1200, 3200).saturating_add(job.stagger_ms);
-    if !sleep_quest_tick(
-        quest_id,
-        initial_delay,
-        current,
-        current,
-        target,
-        job.manual,
-        job.epoch,
-    )
-    .await
+    let initial_delay = if ban_prevention_enabled() {
+        job.stagger_ms
+    } else {
+        0
+    };
+    if initial_delay > 0
+        && !sleep_quest_tick(
+            quest_id,
+            initial_delay,
+            current,
+            current,
+            target,
+            job.manual,
+            job.epoch,
+        )
+        .await
     {
         return false;
     }
 
     log_info(&format!(
-        "Starting video quest \"{title}\" ({:.0}/{target:.0}s, real-time <= 1.0x)",
-        current
+        "Starting video quest \"{title}\" ({:.0}/{target:.0}s, task={}, real-time <= 1.0x)",
+        current, task.task_type
     ));
 
     while current < target {
@@ -1547,13 +1614,17 @@ async fn run_video_quest(job: &QuestJob) -> bool {
             return false;
         }
         let remaining = target - current;
-        let step_min = remaining.min(7.8);
-        let step_max = remaining.min(9.8);
+        let step_min = remaining.min(5.2);
+        let step_max = remaining.min(7.8);
         let planned = remaining.min(VIDEO_MAX_STEP_SEC).min(rand_between(step_min, step_max));
 
-        let mut extra_ms = human_delay_ms(250, 1100);
-        if remaining > 15.0 && rand_f64() < 0.12 {
-            extra_ms += human_delay_ms(1200, 3500);
+        let mut extra_ms = if ban_prevention_enabled() {
+            human_delay_ms(250, 850)
+        } else {
+            human_delay_ms(120, 400)
+        };
+        if ban_prevention_enabled() && remaining > 20.0 && rand_f64() < 0.10 {
+            extra_ms += human_delay_ms(1000, 2600);
         }
         let wait_ms = (planned * 1000.0).round() as u64 + extra_ms;
         // Interpolate conservatively up to the 0.95x floor so the bar never outruns the server.
@@ -1580,7 +1651,7 @@ async fn run_video_quest(job: &QuestJob) -> bool {
             .min(planned)
             .min(VIDEO_MAX_STEP_SEC)
             .min(remaining);
-        let next_ts = if remaining <= 0.15 {
+        let next_ts = if remaining <= 0.25 || (current + delta) >= target - 0.15 {
             target
         } else {
             ((current + delta) * 1000.0).round() / 1000.0
@@ -1606,20 +1677,54 @@ async fn run_video_quest(job: &QuestJob) -> bool {
 
         if !res.ok {
             failures += 1;
-            let permanent_400 = res.status == 400
-                && res
-                    .data
-                    .as_ref()
-                    .and_then(|d| json_text(d, &["message"]))
-                    .is_some_and(|m| {
-                        let low = m.to_lowercase();
-                        low.contains("not enroll") || low.contains("expired") || low.contains("invalid")
-                    });
+            let err_msg = res
+                .data
+                .as_ref()
+                .and_then(|d| json_text(d, &["message"]))
+                .unwrap_or_default()
+                .to_lowercase();
+            let expired_400 = res.status == 400 && err_msg.contains("expired");
+            let recoverable_enroll_err = res.forbidden
+                || (res.status == 400 && (err_msg.contains("not enroll") || err_msg.contains("invalid")));
+
+            // Discord occasionally returns a transient 403/400 on video-progress right after
+            // enrollment or mid-playback. Verify real state via `/quests/@me` before skipping.
+            if recoverable_enroll_err && !res.captcha_required && recheck_attempts < 2 && !is_circuit_breaker_open() {
+                recheck_attempts += 1;
+                if let Some(fresh_q) = fetch_single_quest_status(quest_id, job.epoch).await {
+                    if let Some(us) = json_field(&fresh_q, &["user_status"]) {
+                        if is_video_completed_in_status(&us, &task.task_type) {
+                            update_active_progress(quest_id, target);
+                            return true;
+                        }
+                        if json_text(&us, &["enrolled_at"]).is_some() {
+                            if let Some(sv) = extract_video_progress_value(&us, &task.task_type) {
+                                if sv > current {
+                                    current = sv.min(target);
+                                    update_active_progress(quest_id, current);
+                                }
+                            }
+                            failures = 0;
+                            sleep_ms(human_delay_ms(1800, 3200)).await;
+                            continue;
+                        }
+                    }
+                    let mut retry_job = job.clone();
+                    retry_job.enrolled = false;
+                    if enroll_quest(&retry_job).await {
+                        failures = 0;
+                        sleep_ms(human_delay_ms(1200, 2200)).await;
+                        continue;
+                    }
+                }
+            }
+
             if res.unauthorized
                 || res.forbidden
                 || res.captcha_required
                 || res.status == 404
-                || permanent_400
+                || expired_400
+                || recoverable_enroll_err
                 || is_circuit_breaker_open()
                 || failures >= MAX_CONSECUTIVE_ERRORS
             {
@@ -1638,45 +1743,49 @@ async fn run_video_quest(job: &QuestJob) -> bool {
                     || res.forbidden
                     || res.captcha_required
                     || res.status == 404
-                    || permanent_400
+                    || expired_400
+                    || recoverable_enroll_err
                 {
                     mark_skipped(quest_id);
                 }
                 return false;
             }
-            sleep_ms(human_delay_ms(4500, 8500)).await;
+            sleep_ms(human_delay_ms(3000, 6000)).await;
             continue;
         }
 
-        last_sent = next_ts;
         failures = 0;
         let prev = current;
         if let Some(ref data) = res.data {
             let nested = data.get("user_status");
             let root = nested.as_ref().unwrap_or(data);
-            if let Some(server_val) = extract_progress_value(root, &task.task_type) {
-                if server_val > current {
+            if is_video_completed_in_status(root, &task.task_type) {
+                server_confirmed_complete = true;
+                current = target;
+                update_active_progress(quest_id, target);
+                break;
+            }
+            if let Some(server_val) = extract_video_progress_value(root, &task.task_type) {
+                if server_val >= target - 0.05 {
+                    current = target;
+                } else if server_val > current {
                     current = server_val;
-                } else if (next_ts - server_val).abs() <= 1.5 && next_ts > current {
-                    // Handle integer-second server truncation without false stalls.
-                    current = next_ts;
+                } else if (next_ts - server_val).abs() <= 2.0 && next_ts > current {
+                    // Handle integer-second server truncation without prematurely claiming target.
+                    current = next_ts.min((target - 0.25).max(0.0)).max(current);
                 }
             } else {
                 current = next_ts;
             }
             update_active_progress(quest_id, current);
-            if json_text(root, &["completed_at"]).is_some()
-                || json_text(root, &["progress", &task.task_type, "completed_at"]).is_some()
-                || current >= target
-            {
-                update_active_progress(quest_id, target);
-                return true;
-            }
         } else {
             current = next_ts;
             update_active_progress(quest_id, current);
         }
 
+        if current >= target {
+            break;
+        }
         if current <= prev {
             stalled += 1;
             if stalled >= MAX_STALLED_UPDATES {
@@ -1687,23 +1796,60 @@ async fn run_video_quest(job: &QuestJob) -> bool {
         }
     }
 
-    if last_sent < target && is_epoch_active(job.epoch) && !is_circuit_breaker_open() {
-        sleep_ms(human_delay_ms(900, 1900)).await;
-        if !is_epoch_active(job.epoch) || is_circuit_breaker_open() {
-            return false;
+    if !server_confirmed_complete && is_epoch_active(job.epoch) && !is_circuit_breaker_open() {
+        for attempt in 0..3u32 {
+            let settle_ms = if ban_prevention_enabled() {
+                human_delay_ms(1000, 1800)
+            } else {
+                450 + u64::from(attempt) * 350
+            };
+            sleep_ms(settle_ms).await;
+            if !is_epoch_active(job.epoch) || is_circuit_breaker_open() {
+                return false;
+            }
+            let body = format!("{{\"timestamp\":{target:.3}}}");
+            let final_res = discord_request(
+                Some(WriteMethod::Post),
+                &format!("/quests/{quest_id}/video-progress"),
+                Some(body),
+                2,
+            )
+            .await;
+            if !final_res.ok {
+                if attempt == 2 {
+                    return false;
+                }
+                continue;
+            }
+            if let Some(ref data) = final_res.data {
+                let nested = data.get("user_status");
+                let root = nested.as_ref().unwrap_or(data);
+                if is_video_completed_in_status(root, &task.task_type)
+                    || extract_video_progress_value(root, &task.task_type)
+                        .is_some_and(|v| v >= target - 0.05)
+                {
+                    server_confirmed_complete = true;
+                    break;
+                }
+            } else {
+                server_confirmed_complete = true;
+                break;
+            }
         }
-        let body = format!("{{\"timestamp\":{target:.3}}}");
-        let final_res = discord_request(
-            Some(WriteMethod::Post),
-            &format!("/quests/{quest_id}/video-progress"),
-            Some(body),
-            2,
-        )
-        .await;
-        if !final_res.ok {
+        if !server_confirmed_complete {
+            if let Some(fresh_q) = fetch_single_quest_status(quest_id, job.epoch).await {
+                if let Some(us) = json_field(&fresh_q, &["user_status"]) {
+                    if is_video_completed_in_status(&us, &task.task_type) {
+                        server_confirmed_complete = true;
+                    }
+                }
+            }
+        }
+        if !server_confirmed_complete {
             return false;
         }
     }
+
     update_active_progress(quest_id, target);
     true
 }
@@ -1736,17 +1882,22 @@ async fn run_game_quest(job: &QuestJob) -> bool {
 
     let mut current = task.current;
     let target = task.target;
-    let initial_delay = human_delay_ms(1200, 3200).saturating_add(job.stagger_ms);
-    if !sleep_quest_tick(
-        quest_id,
-        initial_delay,
-        current,
-        current,
-        target,
-        job.manual,
-        job.epoch,
-    )
-    .await
+    let initial_delay = if ban_prevention_enabled() {
+        job.stagger_ms
+    } else {
+        0
+    };
+    if initial_delay > 0
+        && !sleep_quest_tick(
+            quest_id,
+            initial_delay,
+            current,
+            current,
+            target,
+            job.manual,
+            job.epoch,
+        )
+        .await
     {
         return false;
     }
@@ -1890,7 +2041,9 @@ async fn run_game_quest(job: &QuestJob) -> bool {
         now < st.circuit_breaker_until || now < st.global_cooldown_until
     });
     if started && !skip_terminal && !in_cooldown && is_epoch_active(job.epoch) {
-        sleep_ms(human_delay_ms(900, 2400)).await;
+        if ban_prevention_enabled() {
+            sleep_ms(human_delay_ms(300, 800)).await;
+        }
         if is_epoch_active(job.epoch) && !is_circuit_breaker_open() {
             let term = heartbeat_body(&task.task_type, task.app_id.as_deref(), true);
             let _ = discord_write::send(Write {
@@ -1915,7 +2068,9 @@ async fn claim_reward(meta: &ClaimMeta, epoch: u64) -> ClaimOutcome {
     if !is_epoch_active(epoch) || is_ts_expired(meta.rewards_expire_at_ms) || is_circuit_breaker_open() {
         return ClaimOutcome::Failed;
     }
-    sleep_ms(human_delay_ms(1400, 3200)).await;
+    if ban_prevention_enabled() {
+        sleep_ms(human_delay_ms(900, 1800)).await;
+    }
     if !is_epoch_active(epoch) || is_ts_expired(meta.rewards_expire_at_ms) || is_circuit_breaker_open() {
         return ClaimOutcome::Failed;
     }
@@ -2056,6 +2211,7 @@ async fn execute_quest_job(job_id: u64) {
     };
 
     let mut completed_now = false;
+    let mut pending_claim: Option<ClaimMeta> = None;
     if is_epoch_active(job.epoch) && enroll_quest(&job).await {
         let done = if job.task.kind == "video" {
             run_video_quest(&job).await
@@ -2065,11 +2221,14 @@ async fn execute_quest_job(job_id: u64) {
         if done && is_epoch_active(job.epoch) {
             completed_now = true;
             let now = now_ms();
-            // Move out of `active_progress` before adding to `ready_to_claim` so Orbs
-            // are never double-counted in both `Obtainable` and `Accumulated`.
+            // Free the active slot immediately when moving to `ready_to_claim` so the next
+            // quest can start right away without waiting for reward claiming.
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 if st.account_epoch == job.epoch {
+                    st.active_ids.remove(&job.quest_id);
+                    st.active_videos.remove(&job.quest_id);
+                    st.active_games.remove(&job.quest_id);
                     st.active_progress.remove(&job.quest_id);
                     st.locally_completed_at.insert(job.quest_id.clone(), now);
                     st.ready_to_claim.insert(
@@ -2088,7 +2247,7 @@ async fn execute_quest_job(job_id: u64) {
             refresh_user_panel();
             ensure_ready_sync_loop(job.epoch);
 
-            let claim_meta = ClaimMeta {
+            pending_claim = Some(ClaimMeta {
                 quest_id: job.quest_id.clone(),
                 title: job.title.clone(),
                 traffic_metadata_sealed: job.traffic_metadata_sealed.clone(),
@@ -2096,24 +2255,35 @@ async fn execute_quest_job(job_id: u64) {
                 rewards_expire_at_ms: job.rewards_expire_at_ms,
                 orb_reward: job.orb_reward,
                 is_orb: job.is_orb,
-            };
-            let _ = claim_reward(&claim_meta, job.epoch).await;
+            });
         }
     }
 
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        if st.account_epoch == job.epoch {
-            st.active_ids.remove(&job.quest_id);
-            st.active_videos.remove(&job.quest_id);
-            st.active_games.remove(&job.quest_id);
-            st.active_progress.remove(&job.quest_id);
-        }
-    });
-    refresh_user_panel();
+    if !completed_now {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            if st.account_epoch == job.epoch {
+                st.active_ids.remove(&job.quest_id);
+                st.active_videos.remove(&job.quest_id);
+                st.active_games.remove(&job.quest_id);
+                st.active_progress.remove(&job.quest_id);
+            }
+        });
+        refresh_user_panel();
+    }
 
-    if completed_now && is_epoch_active(job.epoch) && watch_and_play_enabled() {
+    if (completed_now || is_skipped(&job.quest_id))
+        && is_epoch_active(job.epoch)
+        && watch_and_play_enabled()
+        && !is_circuit_breaker_open()
+    {
         host::defer(TAG_QUICK_SCAN, job.epoch);
+    }
+
+    if let Some(claim_meta) = pending_claim {
+        if !is_in_ttl("claim", &claim_meta.quest_id) {
+            let _ = claim_reward(&claim_meta, job.epoch).await;
+        }
     }
 }
 
@@ -2244,9 +2414,11 @@ async fn run_quest_scan() {
     let already_scanning = STATE.with(|s| {
         let mut st = s.borrow_mut();
         if st.scan_epoch == Some(epoch) {
+            st.rescan_requested = true;
             true
         } else {
             st.scan_epoch = Some(epoch);
+            st.rescan_requested = false;
             false
         }
     });
@@ -2254,14 +2426,32 @@ async fn run_quest_scan() {
         return;
     }
 
-    run_quest_scan_inner(epoch).await;
-
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        if st.scan_epoch == Some(epoch) {
-            st.scan_epoch = None;
+    loop {
+        run_quest_scan_inner(epoch).await;
+        let run_again = STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            if st.account_epoch == epoch && st.rescan_requested && watch_and_play_enabled() {
+                st.rescan_requested = false;
+                true
+            } else {
+                if st.scan_epoch == Some(epoch) {
+                    st.scan_epoch = None;
+                }
+                st.rescan_requested = false;
+                false
+            }
+        });
+        if !run_again || is_circuit_breaker_open() {
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if st.scan_epoch == Some(epoch) {
+                    st.scan_epoch = None;
+                }
+                st.rescan_requested = false;
+            });
+            break;
         }
-    });
+    }
     refresh_user_panel();
 }
 
@@ -2376,8 +2566,15 @@ async fn run_quest_scan_inner(epoch: u64) {
             continue;
         };
 
-        let already_active = STATE.with(|s| s.borrow().active_ids.contains(&quest_id));
-        if already_active {
+        let already_active_or_recent_done = STATE.with(|s| {
+            let st = s.borrow();
+            st.active_ids.contains(&quest_id)
+                || st
+                    .locally_completed_at
+                    .get(&quest_id)
+                    .is_some_and(|ts| now.saturating_sub(*ts) < LOCAL_COMPLETE_GRACE_MS)
+        });
+        if already_active_or_recent_done {
             continue;
         }
 
@@ -2464,58 +2661,58 @@ async fn run_quest_scan_inner(epoch: u64) {
         ensure_ready_sync_loop(epoch);
     }
 
-    // Claim already-completed quests first. Stop claiming further quests in this pass
-    // if Discord asks for a CAPTCHA so we don't trigger repeated CAPTCHA challenges.
+    if watch_and_play_enabled() && is_epoch_active(epoch) && !is_circuit_breaker_open() {
+        // Launch eligible quests into free slots BEFORE attempting reward claims so unclaimed
+        // rewards, CAPTCHAs, or claim rate limits never delay or block starting the next quest.
+        // Priority order per slot: already-started (tier 0) and already-enrolled (tier 1)
+        // always run before new quests (tier 2), without blocking free video/game slots.
+        candidates.sort_by(|a, b| {
+            a.priority_tier
+                .cmp(&b.priority_tier)
+                .then_with(|| {
+                    b.progress_ratio
+                        .partial_cmp(&a.progress_ratio)
+                        .unwrap_or(Ordering::Equal)
+                })
+                .then_with(|| a.expires_sort.cmp(&b.expires_sort))
+        });
+
+        let (max_total, max_videos, max_games) = concurrency_limits();
+        let (mut video_count, mut game_count) = STATE.with(|s| {
+            let st = s.borrow();
+            (st.active_videos.len(), st.active_games.len())
+        });
+
+        let mut launched_now: u64 = 0;
+        for mut cand in candidates {
+            let is_video = cand.job.task.kind == "video";
+            let can_launch = (video_count + game_count) < max_total
+                && ((is_video && video_count < max_videos) || (!is_video && game_count < max_games));
+            if !can_launch {
+                continue;
+            }
+            if launched_now > 0 && ban_prevention_enabled() {
+                cand.job.stagger_ms = launched_now.saturating_mul(human_delay_ms(900, 2000));
+            }
+            if enqueue_quest_job(cand.job) {
+                launched_now += 1;
+                if is_video {
+                    video_count += 1;
+                } else {
+                    game_count += 1;
+                }
+            }
+        }
+    }
+
+    // Attempt to claim already-completed quests after new quests are enqueued. Stop claiming
+    // further quests in this pass if Discord asks for a CAPTCHA.
     for meta in claim_queue {
         if !is_epoch_active(epoch) || is_circuit_breaker_open() {
             return;
         }
         if matches!(claim_reward(&meta, epoch).await, ClaimOutcome::CaptchaRequired) {
             break;
-        }
-    }
-
-    if !watch_and_play_enabled() || !is_epoch_active(epoch) || is_circuit_breaker_open() {
-        return;
-    }
-
-    // Priority order per slot: already-started (tier 0) and already-enrolled (tier 1)
-    // always run before new quests (tier 2), without blocking free video/game slots.
-    candidates.sort_by(|a, b| {
-        a.priority_tier
-            .cmp(&b.priority_tier)
-            .then_with(|| {
-                b.progress_ratio
-                    .partial_cmp(&a.progress_ratio)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .then_with(|| a.expires_sort.cmp(&b.expires_sort))
-    });
-
-    let (max_total, max_videos, max_games) = concurrency_limits();
-    let (mut video_count, mut game_count) = STATE.with(|s| {
-        let st = s.borrow();
-        (st.active_videos.len(), st.active_games.len())
-    });
-
-    let mut launched_now: u64 = 0;
-    for mut cand in candidates {
-        let is_video = cand.job.task.kind == "video";
-        let can_launch = (video_count + game_count) < max_total
-            && ((is_video && video_count < max_videos) || (!is_video && game_count < max_games));
-        if !can_launch {
-            continue;
-        }
-        if launched_now > 0 {
-            cand.job.stagger_ms = launched_now.saturating_mul(human_delay_ms(900, 2000));
-        }
-        if enqueue_quest_job(cand.job) {
-            launched_now += 1;
-            if is_video {
-                video_count += 1;
-            } else {
-                game_count += 1;
-            }
         }
     }
 }
@@ -2860,7 +3057,7 @@ fn define_plugin_settings() {
             key: "banPrevention".to_owned(),
             title: "Ban Prevention".to_owned(),
             description: Some(
-                "ON: waits 24h for newly released quests, avoids mismatched mobile/activity tasks, and runs up to 1 video + 1 game. OFF: no 24h wait and up to 1 video + 2 games. Human-like pacing is always active.".to_owned(),
+                "ON: waits 24h for newly released quests, waits 1–8s before starting the next quest, avoids activity spoofing, and runs up to 1 video + 1 game. OFF: no 24h wait, starts the next quest immediately (0s delay), and runs up to 1 video + 2 games.".to_owned(),
             ),
             kind: Kind::Switch(SwitchSpec { default: true, holds: None }),
         },
@@ -2902,7 +3099,7 @@ struct MissionComplete;
 #[sunbird_sdk::plugin(
     grants: [discord_write, http],
     description: "Automates Discord Quests with human-like pacing, profile-bar progress panel, and Auto-Nitro via Orbs.",
-    version: "1.0.3",
+    version: "1.0.4",
     author: "d4ruerk",
 )]
 impl Plugin for MissionComplete {
@@ -2947,7 +3144,9 @@ impl Plugin for MissionComplete {
                 execute_quest_job(id).await;
             }
             TAG_QUICK_SCAN => {
-                sleep_ms(human_delay_ms(1200, 2600)).await;
+                if ban_prevention_enabled() {
+                    sleep_ms(human_delay_ms(NEXT_QUEST_DELAY_MIN_MS, NEXT_QUEST_DELAY_MAX_MS)).await;
+                }
                 if is_epoch_active(id) && watch_and_play_enabled() {
                     run_quest_scan().await;
                 }
@@ -3037,6 +3236,7 @@ impl Plugin for MissionComplete {
             let mut st = s.borrow_mut();
             st.account_epoch = st.account_epoch.wrapping_add(1).max(1);
             st.scan_epoch = None;
+            st.rescan_requested = false;
             st.pending_jobs.clear();
             st.active_ids.clear();
             st.active_videos.clear();
