@@ -5,7 +5,7 @@
 **Automated Discord Quests plugin for Discord Phoenix ([Sunbird](https://sunbird.tools/))**
 
 [![Version](https://img.shields.io/badge/version-1.0.5-5865F2?style=flat-square)](https://github.com/d4ruerk/Sunbird-Mission-Complete/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-2b2d31?style=flat-square)](#compatibility)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-2b2d31?style=flat-square)](https://sunbird.tools/)
 [![Runtime](https://img.shields.io/badge/runtime-WebAssembly%20(.wasm)-654FF0?style=flat-square)](#installation)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square)](LICENSE)
 
@@ -23,17 +23,6 @@
 - **Free Orbs-Only Auto-Nitro** — Optionally redeems **3-day Nitro exclusively via Discord Orbs** (`/virtual-currency/skus/.../redeem`) when Nitro is inactive or has **< 12h** left, with `/users/@me` + fractional entitlement verification and a 60h post-redeem cooldown.
 - **Manual Picker (`/finish`)** — Start, resume, or claim any eligible quest on demand; safe across multi-account switches.
 
-## Compatibility
-
-Compiled to WebAssembly (`.wasm`) for **Discord Phoenix + Sunbird**:
-
-| OS | Architectures | Support |
-| --- | --- | --- |
-| **Linux** | `x86_64`, `arm64` | Supported |
-| **Windows 11** | `x86_64`, `arm64` | Supported |
-| **macOS** | Apple Silicon, Intel | Supported |
-
-Required Sunbird grants: `discord_write` (quest progress & claiming) and `http` (external settings links).
 
 ## Installation
 
@@ -55,5 +44,5 @@ Required Sunbird grants: `discord_write` (quest progress & claiming) and `http` 
 ---
 
 <div align="center">
-  <a href="CHANGELOG.md">Changelog</a> · <a href="https://ko-fi.com/d4ruerk">Support on Ko-fi</a>
+  <a href="https://github.com/d4ruerk/Sunbird-Mission-Complete/releases">Releases</a> · <a href="https://ko-fi.com/d4ruerk">Support on Ko-fi</a>
 </div>
